@@ -88,6 +88,19 @@ mod tests {
         assert!(!lease.is_live(1_000));
     }
 
+    /// `rclone crypt` pads a name to whole 16-byte blocks and base32-encodes it.
+    fn encrypted_length(name: &str) -> usize {
+        ((name.len() / 16 + 1) * 16 * 8).div_ceil(5)
+    }
+
+    #[test]
+    fn a_long_hostname_still_gives_a_lease_name_that_can_be_encrypted() {
+        let client = ClientId::generate(&"build-runner-".repeat(8));
+        let longest = Lease::new(client, 999_999_998_000, 900, [0xff; 8]).path();
+        let name = longest.strip_prefix("leases/").expect("in leases");
+        assert!(encrypted_length(name) <= 255, "{name}");
+    }
+
     #[test]
     fn other_files_are_not_leases() {
         assert_eq!(Lease::parse("leases/.DS_Store"), None);

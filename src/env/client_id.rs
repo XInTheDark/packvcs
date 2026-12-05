@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Context, Error, Result};
 
-const MAX_HOST_CHARS: usize = 40;
+/// Lease names carry the id in hex, and must stay under 255 bytes even after
+/// `rclone crypt` encrypts them (issue C20).
+const MAX_HOST_CHARS: usize = 30;
 
 /// `<sanitized-hostname>-<12 hex digits>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
