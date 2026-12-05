@@ -1,0 +1,52 @@
+[package]
+name = "packvcs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+packvcs = { path = ".." }
+tempfile = "3"
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tamper"
+path = "fuzz_targets/tamper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sections"
+path = "fuzz_targets/sections.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_entries"
+path = "fuzz_targets/git_entries.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so ordinary builds never need the nightly toolchain.
+[workspace]
+members = ["."]

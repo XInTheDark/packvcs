@@ -1,0 +1,74 @@
+[package]
+name = "packvcs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Git repositories on Google Drive and other rclone remotes, without a server"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "packvcs"
+path = "src/bin/packvcs/main.rs"
+
+[[bin]]
+name = "git-remote-packvcs"
+path = "src/bin/git-remote-packvcs.rs"
+
+[[bench]]
+name = "drive_physics"
+path = "benches/drive_physics/main.rs"
+harness = false
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+
+[features]
+default = []
+# Simulated transport (packvcs::sim://) and in-process test doubles.
+test-sim = []
+
+[dependencies]
+base64 = "0.22"
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+fastcdc = "=5.0.0"
+flate2 = "1.1"
+gethostname = "1.1"
+getrandom = "0.3"
+gix-hash = { version = "0.29", features = ["sha1", "sha256"] }
+gix-object = { version = "0.67", features = ["sha1", "sha256"] }
+gix-pack = { version = "0.78", features = ["sha1", "sha256"] }
+httparse = "1.10"
+md-5 = "0.10"
+memmap2 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+toml = "0.9"
+uuid = { version = "1", features = ["v4", "serde"] }
+zstd = "0.13"
+
+[dev-dependencies]
+# Tests, including those of the binaries, run against the simulated transport.
+packvcs = { path = ".", features = ["test-sim"] }
+proptest = "1.12"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+
+# Hashing and compression in dependencies dominate test time.
+[profile.dev.package."*"]
+opt-level = 2

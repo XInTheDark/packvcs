@@ -1,0 +1,289 @@
+//! Compaction: fold live ops into a new manifest (SPEC §2.8.B).
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use super::chunk_packs::{ChunkResult, referenced_chunks, repack};
+use super::collect::collect;
+use super::expiry::{drop_expired, live_set, mark_orphans};
+use super::index_layers::{chunk_layers, history_layers, object_layers};
+use super::lease::LeaseKeeper;
+use super::plan_objects::{ObjectPlan, plan};
+use super::reach::{Reached, Walker};
+use super::successor::{
+    commit, new_edges, replace_layers, successor, sweep, sweep_leases, tombstone,
+};
+use super::write_objects::{ObjectWriter, Written};
+use super::{Options, Report};
+use crate::error::{Result, corrupt};
+use crate::ids::{ContentId, Oid};
+use crate::meta::layout::op_path;
+use crate::meta::{FileRef, Manifest, QuarantineEntry, QuarantinedOp, TombstoneKind};
+use crate::repo::objects::RemoteObjects;
+use crate::repo::{RepoView, Repository};
+use crate::state::eval::{self, LiveOp, RefState, Resolution};
+
+/// The decisions taken before anything is written.
+struct Folding {
+    ops: Vec<LiveOp>,
+    /// Ops to quarantine in this manifest.
+    lost: BTreeSet<ContentId>,
+    resolution: Resolution,
+    reached: Reached,
+}
+
+fn roots(state: &RefState) -> impl Iterator<Item = Oid> + '_ {
+    state
+        .refs
+        .values()
+        .copied()
+        .chain(state.conflicts.values().map(|c| c.oid))
+}
+
+fn base_state(view: &RepoView) -> RefState {
+    let m = &view.effective;
+    RefState {
+        refs: m.refs.clone(),
+        conflicts: m.conflicts.clone(),
+        head: m.head_symref.clone(),
+        policy: m.policy.clone(),
+    }
+}
+
+fn decide(walker: &Walker<'_>, view: &RepoView) -> Result<Folding> {
+    let base = base_state(view);
+    let (ops, mut lost) = walker.check_ops(roots(&base), &view.ops.live)?;
+    let resolution = if lost.is_empty() {
+        view.resolution.clone()
+    } else {
+        for id in &lost {
+            walker.objects.repo.env.warn(format!(
+                "quarantining push {}: data it needs no longer exists",
+                id.short()
+            ));
+        }
+        eval::resolve(&base, &ops, walker.objects)?
+    };
+    let outcome = walker.walk(roots(&resolution.state), &HashSet::new())?;
+    if !outcome.complete {
+        return corrupt("resolved refs reach missing objects");
+    }
+    let listed: BTreeSet<ContentId> = view
+        .effective
+        .quarantined_ops
+        .iter()
+        .map(|q| q.op_id)
+        .collect();
+    lost.extend(view.ops.quarantined.difference(&listed));
+    Ok(Folding {
+        ops,
+        lost,
+        resolution,
+        reached: outcome.reached,
+    })
+}
+
+struct Repacked {
+    objects: ObjectPlan,
+    written: Written,
+    chunks: ChunkResult,
+}
+
+fn rewrite(
+    walker: &Walker<'_>,
+    view: &RepoView,
+    folding: &Folding,
+    full: bool,
+) -> Result<Repacked> {
+    let objects = plan(walker, view, &folding.ops, &folding.reached, full)?;
+    let policy = &folding.resolution.state.policy.repack;
+    let written = ObjectWriter {
+        walker,
+        sources: &objects.sources,
+        reached: &folding.reached,
+        window: policy.compact_delta_window,
+        depth: policy.compact_delta_depth,
+        memory: policy.window_memory_bytes,
+    }
+    .write(&objects)?;
+    let needed = referenced_chunks(walker, &objects.untouched, written.live.as_ref())?;
+    let chunks = repack(walker, view, &folding.ops, &needed, full)?;
+    Ok(Repacked {
+        objects,
+        written,
+        chunks,
+    })
+}
+
+fn nothing_to_fold(view: &RepoView, folding: &Folding, repacked: &Repacked) -> bool {
+    view.ops.live.is_empty()
+        && folding.lost.is_empty()
+        && repacked.objects.retired.is_empty()
+        && repacked.written.live.is_none()
+        && repacked.written.dead.is_none()
+        && repacked.chunks.retired.is_empty()
+        && repacked.chunks.live.is_none()
+        && repacked.chunks.dead.is_none()
+}
+
+pub(super) fn fold(
+    repo: &Repository,
+    view: &RepoView,
+    lease: &LeaseKeeper<'_>,
+    options: &Options,
+) -> Result<Report> {
+    let catalog = view.object_catalog();
+    let chunk_catalog = view.chunk_catalog();
+    let objects = RemoteObjects::new(repo, &catalog);
+    let walker = Walker {
+        objects: &objects,
+        chunks: &chunk_catalog,
+    };
+    let folding = decide(&walker, view)?;
+    lease.ensure_held()?;
+    let repacked = rewrite(&walker, view, &folding, options.full)?;
+    if nothing_to_fold(view, &folding, &repacked) {
+        return collect(repo, view, lease);
+    }
+    lease.ensure_held()?;
+    let next = assemble(repo, view, &folding, &repacked)?;
+    finish(repo, view, lease, folding, next)
+}
+
+fn finish(
+    repo: &Repository,
+    view: &RepoView,
+    lease: &LeaseKeeper<'_>,
+    folding: Folding,
+    mut next: Manifest,
+) -> Result<Report> {
+    let now = next.created_at;
+    let expired = drop_expired(&mut next, now, &BTreeSet::new());
+    let live = live_set(&next, &[]);
+    mark_orphans(&mut next, &view.snapshot.listing, &live, &expired, now);
+    let (id, committed) = commit(repo, lease, next)?;
+    let deleted = sweep(repo, lease, &committed, &[], &expired)?;
+    sweep_leases(repo)?;
+    Ok(Report {
+        manifest: Some(id),
+        folded: folding.ops.len(),
+        quarantined: folding.lost.into_iter().collect(),
+        orphans: committed.orphan_candidates.len(),
+        deleted,
+    })
+}
+
+fn assemble(
+    repo: &Repository,
+    view: &RepoView,
+    folding: &Folding,
+    repacked: &Repacked,
+) -> Result<Manifest> {
+    let mut next = successor(repo, view);
+    apply_state(&mut next, &folding.resolution);
+    install_packs(&mut next, repacked);
+    let live = repacked.written.live.as_ref();
+    let pidx = object_layers(repo, view, &next.active_packs, live)?;
+    let live_chunks = repacked.chunks.live.as_ref();
+    let cidx = chunk_layers(repo, view, &next.active_chunk_packs, live_chunks)?;
+    let hdag = history_layers(repo, view, new_edges(view, &folding.ops))?;
+    replace_layers(&mut next, |m| &mut m.pack_index_layers, pidx);
+    replace_layers(&mut next, |m| &mut m.chunk_index_layers, cidx);
+    replace_layers(&mut next, |m| &mut m.history_dag_layers, hdag);
+    record_ops(&mut next, view, folding);
+    Ok(next)
+}
+
+fn apply_state(next: &mut Manifest, resolution: &Resolution) {
+    let now = next.created_at;
+    next.refs = resolution.state.refs.clone();
+    next.conflicts = resolution.state.conflicts.clone();
+    next.head_symref = resolution.state.head.clone();
+    next.policy = resolution.state.policy.clone();
+    for name in &resolution.resolved {
+        next.resolved_conflicts.insert(name.clone(), now);
+    }
+    // Old entries only matter against forks younger than the manifest grace.
+    let grace = next.policy.gc.manifest_grace_seconds;
+    next.resolved_conflicts
+        .retain(|_, at| now.saturating_sub(*at) <= grace);
+}
+
+fn install_packs(next: &mut Manifest, repacked: &Repacked) {
+    let now = next.created_at;
+    next.active_packs = repacked
+        .objects
+        .untouched
+        .iter()
+        .map(|p| p.file.clone())
+        .chain(repacked.written.live.iter().map(|p| p.file.clone()))
+        .collect();
+    next.active_chunk_packs = repacked
+        .chunks
+        .untouched
+        .iter()
+        .cloned()
+        .chain(repacked.chunks.live.iter().map(|p| p.file.clone()))
+        .collect();
+    let dead: Vec<FileRef> = repacked
+        .written
+        .dead
+        .iter()
+        .map(|p| p.file.clone())
+        .chain(repacked.chunks.dead.iter().map(|p| p.file.clone()))
+        .collect();
+    for file in dead {
+        next.quarantine_packs.retain(|q| q.file.path != file.path);
+        next.quarantine_packs.push(QuarantineEntry {
+            file,
+            quarantined_at: now,
+        });
+    }
+    let active: BTreeSet<String> = next
+        .active_packs
+        .iter()
+        .chain(&next.active_chunk_packs)
+        .map(|f| f.path.clone())
+        .collect();
+    next.quarantine_packs
+        .retain(|q| !active.contains(&q.file.path));
+    for file in repacked
+        .objects
+        .retired
+        .iter()
+        .chain(&repacked.chunks.retired)
+    {
+        tombstone(next, file.path.clone(), TombstoneKind::File, now);
+    }
+}
+
+fn record_ops(next: &mut Manifest, view: &RepoView, folding: &Folding) {
+    let now = next.created_at;
+    for id in &folding.lost {
+        let Some(op) = view.snapshot.ops.get(id) else {
+            continue;
+        };
+        next.quarantined_ops.push(QuarantinedOp {
+            op_id: *id,
+            packs: op.packs.iter().map(|f| f.path.clone()).collect(),
+            chunk_packs: op.chunk_packs.iter().map(|f| f.path.clone()).collect(),
+            quarantined_at: now,
+        });
+    }
+    let previous: BTreeSet<ContentId> = view.effective.op_frontier.iter().copied().collect();
+    let mut covered = previous.clone();
+    covered.extend(folding.ops.iter().map(|o| o.id));
+    let frontier = view.history.ops.antichain(&covered);
+    for id in covered.difference(&frontier) {
+        tombstone(next, op_path(*id), TombstoneKind::Op, now);
+    }
+    next.op_frontier = frontier.into_iter().collect();
+    let folded_files: BTreeMap<&str, ()> = folding
+        .ops
+        .iter()
+        .flat_map(|o| o.op.files())
+        .map(|f| (f.path.as_str(), ()))
+        .collect();
+    for path in folded_files.into_keys() {
+        tombstone(next, path.to_string(), TombstoneKind::File, now);
+    }
+}
