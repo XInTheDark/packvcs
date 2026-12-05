@@ -145,10 +145,10 @@ fn parse_raw_log(output: &[u8], wanted: &HashSet<Oid>) -> Result<Vec<Occurrence>
 fn parse_attributes(output: &[u8]) -> Result<HashMap<Vec<u8>, AttributeSet>> {
     let fields: Vec<&[u8]> = output.split(|b| *b == 0).collect();
     let mut sets: HashMap<Vec<u8>, AttributeSet> = HashMap::new();
-    for triple in fields.chunks_exact(3) {
-        let set = sets.entry(triple[0].to_vec()).or_default();
-        let value = String::from_utf8_lossy(triple[2]).into_owned();
-        match triple[1] {
+    for &[path, name, value] in fields.as_chunks::<3>().0 {
+        let set = sets.entry(path.to_vec()).or_default();
+        let value = String::from_utf8_lossy(value).into_owned();
+        match name {
             b"text" => set.text = value,
             b"binary" => set.binary = value,
             b"delta" => set.delta = value,
