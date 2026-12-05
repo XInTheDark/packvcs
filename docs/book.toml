@@ -1,0 +1,19 @@
+[book]
+title = "packvcs"
+description = "Documentation for packvcs: git repositories on rclone remotes and mounted directories."
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/XInTheDark/packvcs"
+edit-url-template = "https://github.com/XInTheDark/packvcs/edit/main/docs/{path}"
+site-url = "/packvcs/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+smart-punctuation = false
+no-section-label = true
+additional-js = ["theme/versions.js"]
+additional-css = ["theme/versions.css"]

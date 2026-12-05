@@ -1,36 +1,37 @@
 # packvcs
 
-Git repositories stored on Google Drive, any other `rclone` remote, or a mounted
-directory, with no server. `git-remote-packvcs` lets ordinary `git push` and
-`git fetch` use them; the `packvcs` command creates and maintains them.
+packvcs lets you keep git repositories on Google Drive, on any other [`rclone`](https://rclone.org/) remote, or in a plain folder, without running a server. Once a remote is set up, you use `git push`, `git fetch`, and `git clone` like you normally would.
 
-The design is in [docs/SPEC.md](docs/SPEC.md). Where the implementation departs
-from it, and why, is in [docs/SPEC_ISSUES.md](docs/SPEC_ISSUES.md).
+**[Read the docs](https://xinthedark.github.io/packvcs/)**
 
-## Requirements
+## Why you might want it
 
-- macOS or Linux.
-- Git 2.40 or later (developed and tested with 2.54).
-- `rclone` for `rclone://` remotes (developed and tested with 1.75; older
-  releases are untested).
-- Rust 1.95 or later to build (developed with 1.96).
+- You already pay for (or get free) cloud storage, and you'd like a private git remote in it without signing up for anything else.
+- You have big binary files in your project. packvcs splits them into chunks, so after a compaction, editing one only uploads the parts that changed. There's no LFS server to set up.
+- If 2 machines push the same branch at the same moment, neither one overwrites the other. Both commits are kept for you to merge.
+- If you delete a branch or force push over something you needed, you can get it back for 30 days.
+
+It is noticeably slower than a real git host, though. On Google Drive a push takes around 12 s.
 
 ## Install
 
+On macOS or Linux:
+
 ```bash
-cargo install --path .
+curl -fsSL https://raw.githubusercontent.com/XInTheDark/packvcs/main/install.sh | sh
 ```
 
-This installs `packvcs` and `git-remote-packvcs`. Both must be on `PATH`.
+You'll need git 2.40 or later, plus `rclone` for cloud storage. You can also [download a release](https://github.com/XInTheDark/packvcs/releases) or build from source, which the [installation guide](https://xinthedark.github.io/packvcs/stable/guide/installation.html) covers.
 
-## Quick start
+## Try it
 
-Create a repository on a remote that `rclone` already knows, then use it from an
-existing git repository:
+With an `rclone` remote called `gdrive`, create a repository:
 
 ```bash
 packvcs init rclone://gdrive:repos/project
 ```
+
+Then, inside a git repository you already have:
 
 ```bash
 packvcs setup-remote origin rclone://gdrive:repos/project
@@ -40,190 +41,16 @@ packvcs setup-remote origin rclone://gdrive:repos/project
 git push -u origin main
 ```
 
-On another machine:
+On another machine, `packvcs clone rclone://gdrive:repos/project` gets it back. The [quick start](https://xinthedark.github.io/packvcs/stable/guide/quick-start.html) explains what's going on, and [how it works](https://xinthedark.github.io/packvcs/stable/internals/overview.html) covers the design.
 
-```bash
-packvcs clone rclone://gdrive:repos/project
-```
+## Don't rely on it too much
 
-`setup-remote` and `clone` also add the refspec that fetches conflict refs. Plain
-`git clone packvcs::rclone://gdrive:repos/project` works without it.
-
-## Addresses
-
-| Address | Transport |
-| :--- | :--- |
-| `rclone://<remote>:<path>` | A private `rclone rcd` started for each session |
-| `rclone-rc://<host:port>/<remote>:<path>` | An `rcd` you already run |
-| `rclone-rc://%2Fpath%2Fto.sock/<remote>:<path>` | The same over a Unix socket |
-| `file:///path` or a directory path | A mounted or synced directory |
-
-Git remote URLs are these with `packvcs::` in front. Commands that take a
-repository also accept the name of a `packvcs::` remote.
-
-## Direct and mounted access
-
-Use `rclone://` where you can. It confirms each upload (size and hash, or by
-reading the file back on remotes without hashes) before publishing anything that
-refers to it.
-
-A mounted directory (`rclone mount --vfs-cache-mode full`, Dropbox, Syncthing,
-SMB) cannot confirm uploads. It supports `clone`, `fetch`, `push`, `status`,
-`verify` and `restore`; `compact`, `gc` and `dedupe` are refused. Repositories
-that mounted clients push to need long grace periods (at least 7 days; this sets
-14):
-
-```bash
-packvcs init rclone://gdrive:repos/project --mixed-clients
-```
-
-For an existing repository use `packvcs policy set <repository> --fuse-grace`.
-On an `rclone mount`, set `PACKVCS_VFS_RC_URL` to its remote-control address so
-directory listings are refreshed before they are read.
-
-## What `git push` guarantees
-
-Google Drive has no compare-and-swap, so a push is recorded as a new file and
-takes final effect when it is **compacted**. Until then it is provisional: if
-another client pushed the same ref at the same time, the ref keeps its previous
-value and both new values appear as conflict refs.
-
-```text
-refs/packvcs/conflicts/heads%2Fmain/<push id>
-```
-
-Nothing is discarded. To resolve a conflict, merge it and delete it in one push:
-
-```bash
-git merge refs/packvcs/conflicts/heads%2Fmain/<push id>
-```
-
-```bash
-git push origin main :refs/packvcs/conflicts/heads%2Fmain/<push id>
-```
-
-`packvcs conflicts drop` discards one without merging.
-
-## Speed on Google Drive
-
-Time is dominated by Drive's API latency, not by data size. With a small
-repository on a home connection, expect roughly 12 s for a push, 4 s for a fetch,
-and 25 s for a compaction.
-
-## Maintenance
-
-`compact` folds pushes into a new manifest, repacks, and deletes data whose grace
-period has ended. By default only the installation that ran `init` may do it.
-That single compactor is what makes ref values final.
-
-```bash
-packvcs compact origin
-```
-
-- A direct push from the compactor compacts automatically once enough pushes are
-  pending (`--auto-compact-threshold`; `0` disables).
-- `gc` deletes expired files without repacking.
-- `dedupe` merges the folders and removes the duplicate files that Google Drive
-  permits under one name. `compact` and `gc` do this first.
-- `policy set <repository> --designated-compactors <id,...>` moves or shares the
-  role (`packvcs client-id` prints an installation's id). `*` allows anyone, at
-  the cost of final ref values while two compactors overlap.
-- If the designated compactor is gone, `compact --takeover` acts on a policy
-  change naming this installation.
-
-Data that becomes unreachable (deleted branches, force pushes) is kept in
-quarantine for 30 days. `packvcs restore <repository>` lists what can still be
-recovered and recreates a ref for it.
-
-Deleted files go to Google Drive's trash, so quota is not reclaimed until the
-trash is emptied. If you would rather delete permanently, set
-`use_trash = false` for the remote in your `rclone` configuration; you then lose
-that second safety net.
-
-## Checking a repository
-
-```bash
-packvcs status origin
-```
-
-```bash
-packvcs verify origin
-```
-
-```bash
-packvcs doctor origin
-```
-
-`verify` downloads and checks everything the repository depends on. `doctor`
-checks the tools and the transport. If a repository was deliberately rolled back
-(for example restored from a backup), clients refuse the older state until you
-run `packvcs doctor <repository> --reset-watermarks` on each.
-
-| Exit code | Meaning |
-| :--- | :--- |
-| 0 | Success |
-| 1 | I/O failure, or the remote has not caught up yet; retry |
-| 2 | Usage or configuration error |
-| 3 | Integrity failure, clock jump, or unrepairable duplicate |
-| 4 | A push or ref change was rejected |
-| 5 | The transport is unavailable or refused access |
-| 6 | Compaction skipped: not the compactor, or another one holds the lease |
-
-## Large files
-
-Binary files of 2 MiB or more are split into content-defined chunks, so an edit
-uploads only the chunks it touched. Text files stay in ordinary git packs, where
-delta compression works better. `.gitattributes` overrides the choice:
-
-```text
-*.bin    packvcs-chunk
-*.sql    packvcs-chunk=false
-```
-
-`binary` and `-delta` also select chunking; `text` or `delta` keeps a file in git
-packs (`text=auto` decides nothing). Files over 128 MiB are always chunked.
-Chunking parameters are fixed at `init`.
-
-## Limitations
-
-- Google Drive allows two files or folders with one name. Direct clients refuse
-  a repository with a doubled folder until `packvcs dedupe` merges it. A mounted
-  directory shows only one of them and cannot repair either: run `packvcs dedupe`
-  through an `rclone://` address.
-- `init` creates the repository's folders, but not safely against itself. Do not
-  run it at the same moment for one new address, or for several repositories
-  under a folder that does not exist yet; Drive can create that folder twice.
-  `rclone dedupe --dedupe-mode skip <remote>:<parent>` merges them.
-- No shallow or partial clones. `--depth` and `--filter` are refused. If you ran
-  `git fetch --filter` in an existing repository, the error shows the
-  `git config --unset` commands that undo what git recorded.
-- Signed pushes are not supported.
-- A new chunked file version is deduplicated only against compacted data, so
-  several uncompacted pushes each upload the large-file changes made since the
-  last compaction.
-- Cloning an empty repository leaves `HEAD` on your own `init.defaultBranch`;
-  git's helper protocol cannot name a branch that does not exist yet.
-- Clients need roughly correct clocks. Compaction stops if the local clock
-  disagrees with Drive's by more than five minutes.
-- The format is version 1 and has no migration history yet.
-
-## Environment variables
-
-| Variable | Effect |
-| :--- | :--- |
-| `PACKVCS_CONFIG_DIR` | Where the installation id lives |
-| `PACKVCS_STATE_DIR` | Rollback protection and the `rclone` configuration lock; keep it |
-| `PACKVCS_CACHE_DIR` | Downloaded remote files; safe to delete |
-| `PACKVCS_CACHE_MAX_BYTES` | Cache size limit in bytes (default 4 GiB) |
-| `PACKVCS_GIT`, `PACKVCS_RCLONE` | Which `git` and `rclone` to run |
-| `PACKVCS_VFS_RC_URL` | Remote control of the mount holding a directory remote |
-
-Each directory defaults to the matching XDG location, or the usual macOS one.
+This is a side project and it isn't meant for production use. The tests are fairly thorough, but the format is still at version 1 with no migration history, so please keep another copy of anything you care about.
 
 ## Development
 
-See [AGENTS.md](AGENTS.md).
+See [building and testing](https://xinthedark.github.io/packvcs/stable/contributing/development.html) and [AGENTS.md](AGENTS.md). The docs live in [`docs/`](docs/src).
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE)

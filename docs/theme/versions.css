@@ -1,0 +1,25 @@
+.version-menu {
+    align-self: center;
+    max-width: 22ch;
+    min-width: 0;
+    margin-right: 0.8rem;
+    padding: 0.3rem 0.4rem;
+    font: inherit;
+    font-size: 1.3rem;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--theme-popup-border);
+    border-radius: 4px;
+}
+
+/* Printing and editing are rare on a phone; dropping them keeps the title whole. */
+@media (max-width: 620px) {
+    .right-buttons a[aria-label="Print this book"],
+    .right-buttons a[rel="edit"] {
+        display: none;
+    }
+    .version-menu {
+        max-width: 17ch;
+        margin-right: 0.2rem;
+    }
+}

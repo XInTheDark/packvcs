@@ -1,0 +1,48 @@
+name: Build binaries
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # zstd and BLAKE3 compile C code.
+      - name: Install the musl compiler
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked --bins --target ${{ matrix.target }}
+      - run: scripts/package.sh target/${{ matrix.target }}/release packvcs-${{ matrix.target }} dist
+      - name: Smoke test the packaged programs
+        run: scripts/smoke-test.sh dist/packvcs-${{ matrix.target }}.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packvcs-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error

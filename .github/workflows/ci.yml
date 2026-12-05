@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -33,14 +34,18 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --lib -- --test-threads=2
+      - run: cargo test --bins
       - run: cargo test --test e2e -- --test-threads=2
       - run: cargo test --test rclone_live -- --ignored --test-threads=1
+
+  build:
+    uses: ./.github/workflows/build.yml
 
   budgets:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # B3 measures peak memory with GNU time.
       - run: sudo apt-get update && sudo apt-get install -y time
@@ -55,7 +60,7 @@ jobs:
       matrix:
         target: [envelope, tamper, sections, git_entries, metadata]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install cargo-fuzz --locked
       - run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=120

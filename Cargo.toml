@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.95"
 description = "Git repositories on Google Drive and other rclone remotes, without a server"
 license = "MIT"
+repository = "https://github.com/XInTheDark/packvcs"
+homepage = "https://xinthedark.github.io/packvcs/"
 publish = false
 
 [lib]
