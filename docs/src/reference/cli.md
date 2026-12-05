@@ -4,7 +4,7 @@
 packvcs <command> [options]
 ```
 
-Wherever a command takes `<repository>`, you can give the name of a `packvcs::` remote of the git repository you're in, or a [repository address](addresses.md). A remote name wins if both would match.
+Wherever a command takes `<repository>`, you can give the name of a `packvcs::` remote of the git repository you're in, or a [repository address](addresses.md). A remote name wins if both would match. `init`, `clone`, and `setup-remote` are the exceptions and take an address only, so `packvcs init origin` would create a repository in a folder called `origin`.
 
 Durations are written as `90s`, `15m`, `72h`, or `14d`, and sizes as `256K`, `4M`, or `1G` (powers of 1024). A plain number means seconds or bytes.
 

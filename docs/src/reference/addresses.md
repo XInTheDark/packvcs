@@ -13,7 +13,7 @@ Git remote URLs are the same addresses with `packvcs::` in front:
 git clone packvcs::rclone://gdrive:repos/project
 ```
 
-The `packvcs` command accepts addresses with or without the prefix, and also the name of a `packvcs::` remote. `setup-remote` and `clone` turn a relative directory into an absolute path, so the remote keeps working from any directory.
+The `packvcs` command accepts addresses with or without the prefix. Most commands also accept the name of a `packvcs::` remote, but `init`, `clone`, and `setup-remote` need an address. `setup-remote` and `clone` turn a relative directory into an absolute path, so the remote keeps working from any directory.
 
 `<remote>:<path>` is whatever `rclone` accepts, including on-the-fly remotes such as `:local:/path/to/repo`.
 

@@ -1,4 +1,5 @@
-//! The command reference in the docs must cover every command and option.
+//! `--help` and the command reference in the docs must cover every command and
+//! option.
 
 use clap::{Command, CommandFactory};
 
@@ -28,6 +29,29 @@ fn undocumented(command: &Command, path: &str, text: &str) -> Vec<String> {
         missing.extend(undocumented(child, &child_path, text));
     }
     missing
+}
+
+/// Commands and arguments that `--help` would list with nothing beside them.
+fn undescribed(command: &Command, path: &str) -> Vec<String> {
+    let mut missing: Vec<String> = command
+        .get_arguments()
+        .filter(|argument| argument.get_help().is_none())
+        .map(|argument| format!("{path} {}", argument.get_id()))
+        .collect();
+    for child in command.get_subcommands() {
+        let child_path = format!("{path} {}", child.get_name());
+        if child.get_about().is_none() {
+            missing.push(child_path.clone());
+        }
+        missing.extend(undescribed(child, &child_path));
+    }
+    missing
+}
+
+#[test]
+fn every_command_and_argument_has_help() {
+    let missing = undescribed(&Cli::command(), "packvcs");
+    assert!(missing.is_empty(), "describe these in cli.rs: {missing:?}");
 }
 
 #[test]
