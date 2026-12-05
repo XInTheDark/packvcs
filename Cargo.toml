@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Git repositories on Google Drive and other rclone remotes, without a server"
+license = "MIT"
 publish = false
 
 [lib]

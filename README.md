@@ -223,3 +223,7 @@ Each directory defaults to the matching XDG location, or the usual macOS one.
 ## Development
 
 See [AGENTS.md](AGENTS.md).
+
+## License
+
+[MIT](LICENSE).
