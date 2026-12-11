@@ -72,6 +72,8 @@ The parser fuzzers need a nightly toolchain and `cargo-fuzz`. The targets are `e
 cargo +nightly fuzz run envelope -- -max_total_time=300
 ```
 
+`fuzz` is its own workspace, so `cargo clippy` and `cargo test` never compile it. After changing a library API that a target uses, run `cargo +nightly fuzz build`.
+
 ## Live Google Drive tests
 
 These create, fill, and purge directories whose names start with the one you give, which has to begin with `packvcs-ci-`. Its parent folder must exist. Only point them at a location you're happy to have written to and purged.

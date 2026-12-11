@@ -4,7 +4,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use packvcs::format::object::ObjectType;
-use packvcs::ids::ObjectFormat;
+use packvcs::ids::{ContentId, ObjectFormat};
+use packvcs::objects::resolver::{Resolver, within};
 use packvcs::objects::{delta, links, pack_entry};
 
 const LIMIT: u64 = 1 << 20;
@@ -26,7 +27,8 @@ fuzz_target!(|data: &[u8]| {
             // Resolution only after every declared size has been bounded.
             let entry = pack_entry::parse(payload, u64::from(*offset), format);
             if entry.is_ok_and(|e| e.data_size <= LIMIT) {
-                corrupt(pack_entry::resolve(payload, u64::from(*offset), format));
+                let (pack, id) = (within(payload), ContentId::of(payload));
+                corrupt(Resolver::default().resolve(id, pack, u64::from(*offset), format));
             }
         }
         2 => {

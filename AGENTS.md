@@ -81,6 +81,8 @@ Parser fuzzing, one target at a time (`envelope`, `tamper`, `sections`,
 cargo +nightly fuzz run envelope -- -max_total_time=300
 ```
 
+`fuzz` is its own workspace, so `cargo clippy` and `cargo test` never compile it. After changing a library API that a target uses, run `cargo +nightly fuzz build`.
+
 Live Drive tests create, fill and purge directories whose names start with the one
 given, which must begin with `packvcs-ci-`; its parent must exist. Only run them
 against a location the owner has approved.
