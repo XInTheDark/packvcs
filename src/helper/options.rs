@@ -2,6 +2,7 @@
 
 use super::quoting::unquote;
 use crate::error::{Error, Result};
+use crate::fetch::{Deepen, Filter};
 use crate::ids::Oid;
 use crate::push::PushOptions;
 
@@ -13,12 +14,20 @@ pub(super) enum Reply {
 
 #[derive(Debug, Default)]
 pub(super) struct Options {
+    /// Git asks for progress when its own output is a terminal.
+    progress: bool,
+    /// `-q`.
+    quiet: bool,
     pub check_connectivity: bool,
     pub object_format: bool,
     pub push: PushOptions,
-    /// Shallow or partial features git asked for. Git ignores our refusal, so
-    /// any fetch must abort instead.
-    pub refused: Vec<(String, String)>,
+    pub deepen: Deepen,
+    pub filter: Filter,
+    /// Git is filling a partial clone.
+    pub promisor: bool,
+    /// What could not be honoured. Git ignores our refusal of it, so any fetch
+    /// must abort instead.
+    refused: Vec<(String, String, String)>,
 }
 
 fn flag(value: &str) -> bool {
@@ -42,7 +51,9 @@ fn lease(value: &str) -> Result<(String, Option<Oid>)> {
 impl Options {
     pub fn set(&mut self, name: &str, value: &str) -> Result<Reply> {
         match name {
-            "verbosity" | "progress" | "cloning" | "followtags" | "force-if-includes" => {}
+            "verbosity" => self.quiet = value == "0",
+            "progress" => self.progress = flag(value),
+            "cloning" | "followtags" | "force-if-includes" => {}
             "object-format" => self.object_format = true,
             "check-connectivity" => self.check_connectivity = flag(value),
             "atomic" => self.push.atomic = flag(value),
@@ -53,25 +64,38 @@ impl Options {
                 self.push.leases.insert(name, expected);
             }
             "push-option" => self.push.push_options.push(unquote(value)?),
-            // Git sends both to follow tags during an ordinary fetch.
-            "depth" if value == "0" => {}
-            "deepen-relative" | "update-shallow" if value == "false" => {}
-            "depth" | "deepen-since" | "deepen-not" | "deepen-relative" | "update-shallow"
-            | "filter" => {
-                self.refuse(name, value);
-                return Ok(Reply::Unsupported);
-            }
+            // Git sends zero and false to follow tags after a deeper fetch.
+            "depth" => match value.parse::<u32>() {
+                Ok(depth) => self.deepen.depth = (depth > 0).then_some(depth),
+                Err(_) => return Ok(self.refuse(name, value, "not a number of commits")),
+            },
+            "deepen-relative" => self.deepen.relative = flag(value),
+            "deepen-since" => self.deepen.since = Some(value.to_string()),
+            "deepen-not" => self.deepen.exclude.push(value.to_string()),
+            // Only matters when the remote is itself shallow, which ours never
+            // is.
+            "update-shallow" | "no-dependents" => {}
+            "filter" => match Filter::parse(value) {
+                Ok(filter) => self.filter = filter,
+                Err(e) => return Ok(self.refuse(name, value, &e.to_string())),
+            },
+            "from-promisor" => self.promisor = value != "false",
             _ => return Ok(Reply::Unsupported),
         }
         Ok(Reply::Ok)
     }
 
+    pub fn show_progress(&self) -> bool {
+        self.progress && !self.quiet
+    }
+
     /// Git repeats some options within one session.
-    fn refuse(&mut self, name: &str, value: &str) {
-        let request = (name.to_string(), value.to_string());
+    fn refuse(&mut self, name: &str, value: &str, why: &str) -> Reply {
+        let request = (name.to_string(), value.to_string(), why.to_string());
         if !self.refused.contains(&request) {
             self.refused.push(request);
         }
+        Reply::Unsupported
     }
 
     /// Why a fetch must not proceed, with how to undo what git already wrote.
@@ -79,16 +103,13 @@ impl Options {
         if self.refused.is_empty() {
             return None;
         }
-        let asked: Vec<String> = self
+        let why: Vec<String> = self
             .refused
             .iter()
-            .map(|(name, value)| format!("{name}={value}"))
+            .map(|(name, value, why)| format!("{name}={value}: {why}"))
             .collect();
-        let mut message = format!(
-            "packvcs does not support shallow or partial fetches (requested {})",
-            asked.join(", ")
-        );
-        if self.refused.iter().any(|(name, _)| name == "filter") {
+        let mut message = why.join("\n");
+        if self.refused.iter().any(|(name, _, _)| name == "filter") {
             message.push_str(&format!(
                 "\nIn an existing repository git has already recorded the filter; remove it with:\n  \
                  git config --unset remote.{remote}.promisor\n  \
@@ -108,32 +129,38 @@ mod tests {
     }
 
     #[test]
-    fn depth_zero_is_accepted_without_clearing_an_earlier_refusal() {
+    fn depth_zero_and_relative_false_reset_deepening() {
         let mut options = Options::default();
+        assert_eq!(set(&mut options, "depth", "3"), Reply::Ok);
+        assert_eq!(set(&mut options, "deepen-relative", "true"), Reply::Ok);
+        assert_eq!(options.deepen.depth, Some(3));
+        assert!(options.deepen.relative);
         assert_eq!(set(&mut options, "depth", "0"), Reply::Ok);
         assert_eq!(set(&mut options, "deepen-relative", "false"), Reply::Ok);
+        assert!(options.deepen.is_none() && !options.deepen.relative);
         assert!(options.fetch_refusal("origin").is_none());
-        assert_eq!(set(&mut options, "depth", "1"), Reply::Unsupported);
-        assert_eq!(set(&mut options, "depth", "0"), Reply::Ok);
-        assert!(options.fetch_refusal("origin").unwrap().contains("depth=1"));
+    }
+
+    #[test]
+    fn partial_clone_options_are_accepted() {
+        let mut options = Options::default();
+        assert_eq!(set(&mut options, "filter", "blob:none"), Reply::Ok);
+        assert_eq!(set(&mut options, "from-promisor", "1"), Reply::Ok);
+        assert!(options.promisor && options.filter.omits_all_blobs());
+        assert_eq!(set(&mut options, "deepen-since", "2 weeks ago"), Reply::Ok);
+        assert_eq!(set(&mut options, "deepen-not", "v1"), Reply::Ok);
+        assert_eq!(options.deepen.exclude, ["v1"]);
     }
 
     #[test]
     fn a_refused_filter_comes_with_cleanup_instructions() {
         let mut options = Options::default();
-        assert_eq!(set(&mut options, "filter", "blob:none"), Reply::Unsupported);
+        assert_eq!(set(&mut options, "filter", "tree:2"), Reply::Unsupported);
+        set(&mut options, "filter", "tree:2");
         let message = options.fetch_refusal("up").unwrap();
+        assert_eq!(message.matches("filter=tree:2").count(), 1);
         assert!(message.contains("git config --unset remote.up.promisor"));
         assert!(message.contains("git config --unset remote.up.partialclonefilter"));
-    }
-
-    #[test]
-    fn a_repeated_refusal_is_reported_once() {
-        let mut options = Options::default();
-        set(&mut options, "filter", "blob:none");
-        set(&mut options, "filter", "blob:none");
-        let message = options.fetch_refusal("up").unwrap();
-        assert_eq!(message.matches("filter=blob:none").count(), 1);
     }
 
     #[test]
@@ -155,15 +182,9 @@ mod tests {
     }
 
     #[test]
-    fn signing_promisor_and_unknown_options_are_unsupported() {
+    fn signing_and_unknown_options_are_unsupported() {
         let mut options = Options::default();
-        for name in [
-            "pushcert",
-            "signed",
-            "from-promisor",
-            "no-dependents",
-            "mystery",
-        ] {
+        for name in ["pushcert", "signed", "mystery"] {
             assert_eq!(
                 set(&mut options, name, "true"),
                 Reply::Unsupported,

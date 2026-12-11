@@ -3,16 +3,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::catalog::IndexRecord;
 use super::remote::Repository;
 use crate::error::{Result, corrupt};
-use crate::format::envelope::section;
+use crate::format::envelope::{SectionEntry, section};
 use crate::format::hdag::{HistoryEdges, decode_edges};
 use crate::format::layer::{
     Located, PackEntry, PackKind, decode_chunk_layer, decode_object_layer, decode_pack_table,
 };
 use crate::format::pvc::{ChunkRecord, decode_chunk_index};
 use crate::format::pvk::{ObjectRecord, decode_object_index};
-use crate::ids::{ContentId, Oid};
+use crate::ids::ContentId;
 use crate::meta::FileRef;
 use crate::state::snapshot::Listing;
 
@@ -23,29 +24,19 @@ pub struct Layer<R> {
     pub records: Vec<Located<R>>,
 }
 
-impl Layer<ObjectRecord> {
-    pub fn find(&self, oid: Oid) -> Option<(&PackEntry, &ObjectRecord)> {
+impl<R: IndexRecord> Layer<R> {
+    /// The record of `key`, and where its pack is in the layer's pack table.
+    pub fn find(&self, key: R::Key) -> Option<(usize, &R)> {
         let at = self
             .records
-            .binary_search_by(|r| r.record.oid.cmp(&oid))
+            .binary_search_by(|r| r.record.key().cmp(&key))
             .ok()?;
         let found = &self.records[at];
-        Some((&self.packs[found.pack as usize], &found.record))
+        Some((found.pack as usize, &found.record))
     }
 }
 
-impl Layer<ChunkRecord> {
-    pub fn find(&self, id: ContentId) -> Option<(&PackEntry, &ChunkRecord)> {
-        let at = self
-            .records
-            .binary_search_by(|r| r.record.id.cmp(&id))
-            .ok()?;
-        let found = &self.records[at];
-        Some((&self.packs[found.pack as usize], &found.record))
-    }
-}
-
-type Memo<T> = Mutex<HashMap<ContentId, Arc<T>>>;
+pub(super) type Memo<T> = Mutex<HashMap<ContentId, Arc<T>>>;
 
 /// Decoded forms of immutable files, remembered for the session.
 #[derive(Default)]
@@ -54,9 +45,15 @@ pub(super) struct DecodedCache {
     chunk_packs: Memo<Vec<ChunkRecord>>,
     object_layers: Memo<Layer<ObjectRecord>>,
     chunk_layers: Memo<Layer<ChunkRecord>>,
+    /// Read by ranges only.
+    pub(super) tables: Memo<Vec<SectionEntry>>,
 }
 
-fn memoized<T>(memo: &Memo<T>, id: ContentId, load: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
+pub(super) fn memoized<T>(
+    memo: &Memo<T>,
+    id: ContentId,
+    load: impl FnOnce() -> Result<T>,
+) -> Result<Arc<T>> {
     if let Some(found) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
         return Ok(found.clone());
     }

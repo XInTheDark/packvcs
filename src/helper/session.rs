@@ -74,7 +74,11 @@ impl Session {
 
     pub fn option(&mut self, rest: &str) -> String {
         let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
-        match self.options.set(name, value) {
+        let reply = self.options.set(name, value);
+        self.env
+            .reporter
+            .show_progress(self.options.show_progress());
+        match reply {
             Ok(Reply::Ok) => "ok\n".to_string(),
             Ok(Reply::Unsupported) => "unsupported\n".to_string(),
             Err(e) => format!("error {}\n", e.to_string().replace('\n', " ")),
@@ -128,6 +132,9 @@ impl Session {
             wants,
             check_connectivity: self.options.check_connectivity,
             strict: false,
+            deepen: self.options.deepen.clone(),
+            filter: self.options.filter,
+            promisor: self.options.promisor,
         };
         let outcome = fetch(repo, view, &local, &request)?;
         let mut reply = String::new();
@@ -178,6 +185,10 @@ impl Session {
         if !self.compaction_due {
             return;
         }
+        self.env.reporter.status(
+            "compacting the repository; your push has already succeeded",
+            true,
+        );
         let outcome = compact::maintain(
             &self.env,
             self.connector.as_ref(),

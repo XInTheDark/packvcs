@@ -56,7 +56,8 @@ pub(super) fn build(
     })
 }
 
-/// Chunks each blob, bundling the chunks the compacted index does not hold.
+/// Chunks each blob, bundling the chunks no compacted pack or earlier push
+/// already holds (SPEC_ISSUES D2).
 fn chunk_blobs(
     repo: &Repository,
     local: &Git,
@@ -93,7 +94,7 @@ fn chunk_blob(
                 id,
                 raw_len: raw.len() as u64,
             });
-            if !builder.contains(id) && stored.locate_active(repo, id)?.is_none() {
+            if !builder.contains(id) && stored.locate_kept(repo, id)?.is_none() {
                 builder.add(id, raw)?;
             }
             Ok(())

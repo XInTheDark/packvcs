@@ -1,15 +1,19 @@
-//! Deciding which packs, quarantined objects and chunked blobs a fetch needs.
+//! Deciding what a fetch installs. A complete clone takes the current packs as
+//! they are; everything else takes exactly the objects it lacks.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::error::Result;
+use super::FetchRequest;
+use super::select::{Root, Selector};
+use super::shallow::{self, Cut, Deepen};
+use crate::error::{Error, Result};
 use crate::format::object::Storage;
 use crate::format::pvk::ObjectRecord;
 use crate::gitcli::{BatchReader, Git};
 use crate::ids::Oid;
 use crate::meta::FileRef;
-use crate::objects::walk::walk;
+use crate::objects::walk::{ObjectProvider, walk};
 use crate::repo::catalog::{Found, Origin};
 use crate::repo::objects::RemoteObjects;
 use crate::repo::{RepoView, Repository};
@@ -18,10 +22,10 @@ use crate::repo::{RepoView, Repository};
 pub(super) struct Plan {
     /// Packs ingested whole.
     pub packs: Vec<FileRef>,
-    /// Single objects taken from quarantine packs.
-    pub extras: Vec<Found<ObjectRecord>>,
-    /// Chunked blobs to reassemble.
-    pub blobs: Vec<Found<ObjectRecord>>,
+    /// Objects taken one at a time, chunked blobs among them.
+    pub objects: Vec<Found<ObjectRecord>>,
+    /// The shallow boundaries afterwards, if the fetch moves them.
+    pub shallow: Option<BTreeSet<Oid>>,
 }
 
 pub(super) struct Planner<'a> {
@@ -29,138 +33,61 @@ pub(super) struct Planner<'a> {
     pub view: &'a RepoView,
     pub objects: &'a RemoteObjects<'a>,
     pub local: &'a Git,
-    pub strict: bool,
-}
-
-#[derive(Default)]
-struct Needs {
-    packs: BTreeMap<String, FileRef>,
-    extras: BTreeMap<Oid, Found<ObjectRecord>>,
-    blobs: BTreeMap<Oid, Found<ObjectRecord>>,
-}
-
-impl Needs {
-    fn take(&mut self, found: Found<ObjectRecord>) {
-        if found.origin != Origin::Quarantine {
-            self.packs.insert(found.pack.path.clone(), found.pack);
-        } else if found.record.storage == Storage::CdcRecipe {
-            self.blobs.insert(found.record.oid, found);
-        } else {
-            self.extras.insert(found.record.oid, found);
-        }
-    }
+    pub presence: &'a RefCell<BatchReader>,
+    pub request: &'a FetchRequest,
 }
 
 impl Planner<'_> {
-    pub fn plan(&self, wants: &[Oid]) -> Result<Plan> {
-        let presence = RefCell::new(self.local.presence()?);
-        let mut needs = Needs::default();
-        if self.local.has_refs()? {
-            self.incremental(wants, &presence, &mut needs)?;
+    pub fn plan(&self) -> Result<Plan> {
+        let held = shallow::read(self.local)?;
+        let request = self.request;
+        let complete = held.is_empty()
+            && request.deepen.is_none()
+            && request.filter.is_none()
+            && !self.local.has_refs()?;
+        if complete {
+            self.everything()
         } else {
-            self.everything(wants, &mut needs)?;
+            self.selected(&held)
         }
-        self.add_recipes(&presence, &mut needs)?;
-        Ok(Plan {
-            packs: needs.packs.into_values().collect(),
-            extras: needs.extras.into_values().collect(),
-            blobs: needs.blobs.into_values().collect(),
-        })
-    }
-
-    /// Walks from the wanted objects, stopping at whatever is already local.
-    fn incremental(
-        &self,
-        wants: &[Oid],
-        presence: &RefCell<BatchReader>,
-        needs: &mut Needs,
-    ) -> Result<()> {
-        self.collect(
-            wants.to_vec(),
-            |oid| Ok(presence.borrow_mut().info(oid)?.is_some()),
-            needs,
-        )?;
-        if !self.strict {
-            return Ok(());
-        }
-        // `index-pack --strict` also checks objects nothing points at, so what
-        // the selected push packs refer to must come along too.
-        let mut extra_roots = Vec::new();
-        for op in &self.view.ops.live {
-            if op
-                .op
-                .packs
-                .iter()
-                .any(|p| needs.packs.contains_key(&p.path))
-            {
-                extra_roots.extend(op.op.new_tips());
-            }
-        }
-        self.collect(
-            extra_roots,
-            |oid| Ok(presence.borrow_mut().info(oid)?.is_some()),
-            needs,
-        )
     }
 
     /// An empty repository takes every current pack.
-    fn everything(&self, wants: &[Oid], needs: &mut Needs) -> Result<()> {
+    fn everything(&self) -> Result<Plan> {
+        let mut packs: BTreeMap<String, FileRef> = BTreeMap::new();
         let live = self.view.ops.live.iter().flat_map(|o| &o.op.packs);
         for pack in self.view.effective.active_packs.iter().chain(live) {
-            needs.packs.insert(pack.path.clone(), pack.clone());
+            packs.insert(pack.path.clone(), pack.clone());
         }
-        let quarantine = !self.objects.catalog.sources.quarantine.is_empty();
-        if !quarantine || self.view.ops.live.is_empty() {
-            return Ok(());
-        }
-        // A pending push may lean on data that has since been quarantined.
-        let base = &self.view.effective;
-        let compacted = self.objects.commit_closure(
-            base.refs
-                .values()
-                .copied()
-                .chain(base.conflicts.values().map(|c| c.oid)),
-        )?;
-        let mut roots: Vec<Oid> = wants.to_vec();
-        roots.extend(self.view.ops.live.iter().flat_map(|o| o.op.new_tips()));
-        let mut found = Needs::default();
-        self.collect(roots, |oid| Ok(compacted.contains(&oid)), &mut found)?;
-        needs.extras.append(&mut found.extras);
-        needs.blobs.append(&mut found.blobs);
-        Ok(())
+        // All of them are wanted whole, so their indexes need no ranged reads.
+        // Chunked files will be looked up in the chunk index.
+        let chunk_layers = &self.view.effective.chunk_index_layers;
+        let listing = Some(self.view.listing.as_ref());
+        self.repo
+            .download_all(packs.values().chain(chunk_layers), listing)?;
+        let mut objects: BTreeMap<Oid, Found<ObjectRecord>> = BTreeMap::new();
+        self.add_recipes(packs.values(), &mut objects)?;
+        self.add_quarantined(&mut objects)?;
+        Ok(Plan {
+            packs: packs.into_values().collect(),
+            objects: objects.into_values().collect(),
+            shallow: None,
+        })
     }
 
-    fn collect(
+    /// Every chunked blob of a selected pack.
+    fn add_recipes<'p>(
         &self,
-        roots: Vec<Oid>,
-        stop: impl FnMut(Oid) -> Result<bool>,
-        needs: &mut Needs,
+        packs: impl Iterator<Item = &'p FileRef>,
+        objects: &mut BTreeMap<Oid, Found<ObjectRecord>>,
     ) -> Result<()> {
-        let result = walk(self.objects, self.repo.format(), roots, stop)?;
-        if let Some(oid) = result.missing.first() {
-            self.repo
-                .env
-                .warn(format!("object {oid} is in no remote pack"));
-        }
-        for oid in result.reached.keys() {
-            if let Some(found) = self.objects.locate(*oid)? {
-                needs.take(found);
-            }
-        }
-        Ok(())
-    }
-
-    /// Every chunked blob of a selected pack that is not already local.
-    fn add_recipes(&self, presence: &RefCell<BatchReader>, needs: &mut Needs) -> Result<()> {
         let listing = Some(self.objects.catalog.sources.listing.as_ref());
-        let mut wanted: BTreeSet<Oid> = BTreeSet::new();
-        for pack in needs.packs.values() {
+        for pack in packs {
             for record in self.repo.pack_index(pack, listing)?.iter() {
-                if record.storage != Storage::CdcRecipe || !wanted.insert(record.oid) {
-                    continue;
-                }
-                if presence.borrow_mut().info(record.oid)?.is_none() {
-                    needs.blobs.entry(record.oid).or_insert_with(|| Found {
+                if record.storage == Storage::CdcRecipe
+                    && self.presence.borrow_mut().info(record.oid)?.is_none()
+                {
+                    objects.entry(record.oid).or_insert_with(|| Found {
                         pack: pack.clone(),
                         record: *record,
                         origin: Origin::Active,
@@ -169,5 +96,133 @@ impl Planner<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A pending push may lean on data that has since been quarantined.
+    fn add_quarantined(&self, objects: &mut BTreeMap<Oid, Found<ObjectRecord>>) -> Result<()> {
+        let quarantine = &self.objects.catalog.sources.quarantine;
+        if quarantine.is_empty() || self.view.ops.live.is_empty() {
+            return Ok(());
+        }
+        let base = &self.view.effective;
+        let compacted = self.objects.commit_closure(
+            base.refs
+                .values()
+                .copied()
+                .chain(base.conflicts.values().map(|c| c.oid)),
+        )?;
+        let mut roots = self.request.wants.clone();
+        roots.extend(self.view.ops.live.iter().flat_map(|o| o.op.new_tips()));
+        let reached = walk(self.objects, self.repo.format(), roots, |oid| {
+            Ok(compacted.contains(&oid))
+        })?;
+        for oid in reached.reached.keys() {
+            if let Some(found) = self.objects.locate(*oid)?
+                && found.origin == Origin::Quarantine
+            {
+                objects.insert(*oid, found);
+            }
+        }
+        Ok(())
+    }
+
+    /// Walks from the wanted objects, stopping at whatever is already local
+    /// and, in a shallow fetch, at the boundaries.
+    fn selected(&self, held: &BTreeSet<Oid>) -> Result<Plan> {
+        // Lookups will want most index layers; fetch them together.
+        let layers = self.view.effective.pack_index_layers.iter();
+        let layers = layers.chain(&self.view.effective.chunk_index_layers);
+        self.repo
+            .download_all(layers, Some(self.view.listing.as_ref()))?;
+        let deepen = &self.request.deepen;
+        let cut = match deepen.is_none() {
+            true => None,
+            false => Some(self.cut(deepen, held)?),
+        };
+        let boundary = cut.as_ref().map(|c| c.boundary.clone());
+        let filter = self.request.filter;
+        let mut selector = Selector::new(
+            self.objects,
+            self.presence,
+            filter,
+            boundary.unwrap_or_default(),
+        );
+        if let Some(cut) = &cut {
+            // Deepening reaches below commits the repository already holds,
+            // which a walk from the wants would not enter.
+            selector.take(cut.commits.iter().map(|&oid| Root { oid, wanted: false }))?;
+        }
+        let wants = self.request.wants.iter();
+        selector.take(wants.map(|&oid| Root { oid, wanted: true }))?;
+        let shallow = cut
+            .map(|cut| shallow::updated(held, &cut))
+            .filter(|next| next != held);
+        Ok(Plan {
+            packs: Vec::new(),
+            objects: selector.finish(),
+            shallow,
+        })
+    }
+
+    fn cut(&self, deepen: &Deepen, held: &BTreeSet<Oid>) -> Result<Cut> {
+        if let Some(depth) = deepen.depth {
+            let (starts, levels) = match deepen.relative {
+                // Past each boundary the remote has, which is on level one.
+                true => (self.commits(held.iter().copied())?, u64::from(depth) + 1),
+                false => (self.tips()?, u64::from(depth)),
+            };
+            return shallow::by_depth(self.objects, &starts, levels);
+        }
+        let since = deepen
+            .since
+            .as_deref()
+            .map(|date| self.local.parse_date(date))
+            .transpose()?;
+        let excluded = deepen
+            .exclude
+            .iter()
+            .map(|name| self.remote_ref(name))
+            .collect::<Result<Vec<_>>>()?;
+        let cut = shallow::by_rule(self.objects, &self.tips()?, since, &excluded)?;
+        if cut.commits.is_empty() {
+            return Err(Error::Usage(
+                "no commits are recent enough or outside what was excluded".into(),
+            ));
+        }
+        Ok(cut)
+    }
+
+    /// The commits the wants lead to.
+    fn tips(&self) -> Result<Vec<Oid>> {
+        let mut peeled = Vec::new();
+        for &oid in &self.request.wants {
+            peeled.push(self.objects.peel(oid)?);
+        }
+        self.commits(peeled)
+    }
+
+    fn commits(&self, oids: impl IntoIterator<Item = Oid>) -> Result<Vec<Oid>> {
+        let mut found = Vec::new();
+        for oid in oids {
+            let held = self.objects.object_type(oid)?.is_some();
+            if held && self.objects.commit(oid)?.is_some() {
+                found.push(oid);
+            }
+        }
+        Ok(found)
+    }
+
+    /// A ref named as `--shallow-exclude` allows, such as `v1` or `main`.
+    fn remote_ref(&self, name: &str) -> Result<Oid> {
+        let refs = &self.view.state().refs;
+        [
+            name.to_string(),
+            format!("refs/{name}"),
+            format!("refs/tags/{name}"),
+            format!("refs/heads/{name}"),
+        ]
+        .iter()
+        .find_map(|candidate| refs.get(candidate).copied())
+        .ok_or_else(|| Error::Usage(format!("the remote has no ref `{name}` to exclude")))
     }
 }

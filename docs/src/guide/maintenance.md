@@ -21,6 +21,8 @@ A push from the compacting machine over `rclone` also compacts on its own once 1
 packvcs policy set origin --auto-compact-threshold 4
 ```
 
+Every push that is still waiting is read by every operation, so they slow things down as they pile up. Once twice that many are waiting, a push that can't compact, from another machine or through a directory, warns you and says what to run.
+
 If the compacting machine rarely pushes, schedule it. With cron, use the repository's address, since a remote name only works inside a clone:
 
 ```text

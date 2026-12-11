@@ -1,5 +1,5 @@
-//! T9: what only real `git` exercises. Option negotiation, shallow and partial
-//! refusals, tags, `--mirror`, `--prune` and a race in the middle of a push.
+//! T9: what only real `git` exercises. Option negotiation, filter refusals,
+//! tags, `--mirror`, `--prune` and a race in the middle of a push.
 
 use packvcs::repo::InitOptions;
 use packvcs::testing::harness::{Client, GitRemote, World};
@@ -147,21 +147,20 @@ fn t9d_annotated_tags_follow_an_ordinary_fetch() {
 }
 
 #[test]
-fn t9d_shallow_and_partial_clones_leave_nothing_behind() {
+fn t9d_unsupported_filters_leave_nothing_behind() {
     let world = world();
     let (alice, _) = pair(&world);
-    for option in ["--depth=1", "--filter=blob:none"] {
-        let target = world.directory("refused");
-        let path = target.display().to_string();
-        let output = run(&alice, &["clone", option, &remote(&alice).url, &path]);
-        assert!(!output.status.success(), "{option} succeeded");
-        assert!(
-            text(&output).contains("does not support shallow or partial"),
-            "{}",
-            text(&output)
-        );
-        assert!(!target.exists(), "{option} left a directory");
-    }
+    let target = world.directory("refused");
+    let path = target.display().to_string();
+    let option = "--filter=tree:1";
+    let output = run(&alice, &["clone", option, &remote(&alice).url, &path]);
+    assert!(!output.status.success(), "{option} succeeded");
+    assert!(
+        text(&output).contains("unsupported filter"),
+        "{}",
+        text(&output)
+    );
+    assert!(!target.exists(), "{option} left a directory");
 }
 
 #[test]
@@ -170,7 +169,7 @@ fn t9d_refused_filters_explain_how_to_clean_up() {
     let (alice, bob) = pair(&world);
     alice.work.commit_file("g", b"1\n", "c1");
     alice.publish(&[PUSH_MAIN]);
-    let refused = run(&bob, &["fetch", "--filter=blob:none", "origin"]);
+    let refused = run(&bob, &["fetch", "--filter=tree:1", "origin"]);
     assert!(!refused.status.success());
     let message = text(&refused);
     let commands: Vec<&str> = message

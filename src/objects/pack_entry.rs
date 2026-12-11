@@ -28,10 +28,19 @@ pub struct ParsedEntry {
 }
 
 pub fn parse(pack: &[u8], offset: u64, format: ObjectFormat) -> Result<ParsedEntry> {
-    let Some(rest) = usize::try_from(offset).ok().and_then(|o| pack.get(o..)) else {
-        return corrupt("pack entry offset is outside the pack");
-    };
-    let entry = gix_pack::data::Entry::from_bytes(rest, offset, format.kind())
+    parse_entry(from_offset(pack, offset)?, offset, format)
+}
+
+fn from_offset(pack: &[u8], offset: u64) -> Result<&[u8]> {
+    match usize::try_from(offset).ok().and_then(|o| pack.get(o..)) {
+        Some(rest) => Ok(rest),
+        None => corrupt("pack entry offset is outside the pack"),
+    }
+}
+
+/// Parses an entry given its own bytes, found at `offset` of its pack.
+pub fn parse_entry(bytes: &[u8], offset: u64, format: ObjectFormat) -> Result<ParsedEntry> {
+    let entry = gix_pack::data::Entry::from_bytes(bytes, offset, format.kind())
         .map_err(|e| Error::Integrity(format!("bad pack entry at {offset}: {e}")))?;
     let kind = match entry.header {
         Header::Commit => EntryKind::Whole(ObjectType::Commit),
@@ -55,11 +64,16 @@ pub fn parse(pack: &[u8], offset: u64, format: ObjectFormat) -> Result<ParsedEnt
 
 /// Inflates the data of the entry at `offset`.
 pub fn inflate(pack: &[u8], offset: u64, entry: &ParsedEntry) -> Result<Vec<u8>> {
+    inflate_entry(from_offset(pack, offset)?, offset, entry)
+}
+
+/// Inflates the data of an entry given its own bytes.
+pub fn inflate_entry(bytes: &[u8], offset: u64, entry: &ParsedEntry) -> Result<Vec<u8>> {
     if entry.data_size > MAX_OBJECT {
         return corrupt("pack entry is implausibly large");
     }
-    let start = usize::try_from(offset + entry.header_len).unwrap_or(usize::MAX);
-    let Some(compressed) = pack.get(start..) else {
+    let start = usize::try_from(entry.header_len).unwrap_or(usize::MAX);
+    let Some(compressed) = bytes.get(start..) else {
         return corrupt("pack entry data is outside the pack");
     };
     let mut data = Vec::with_capacity(entry.data_size.min(1 << 24) as usize);
@@ -75,6 +89,8 @@ pub fn inflate(pack: &[u8], offset: u64, entry: &ParsedEntry) -> Result<Vec<u8>>
 
 /// Pack entry type number of a delta that names its base by distance.
 pub const OFS_DELTA: u8 = 6;
+/// Pack entry type number of a delta that names its base by object id.
+pub const REF_DELTA: u8 = 7;
 
 /// The variable-length type and size that starts every entry.
 pub fn encode_header(type_code: u8, mut size: u64) -> Vec<u8> {
@@ -101,27 +117,6 @@ pub fn encode_distance(mut distance: u64) -> Vec<u8> {
     }
     reversed.reverse();
     reversed
-}
-
-/// Resolves the object at `offset`, following its delta chain.
-pub fn resolve(pack: &[u8], offset: u64, format: ObjectFormat) -> Result<(ObjectType, Vec<u8>)> {
-    let mut deltas = Vec::new();
-    let mut at = offset;
-    // Base offsets strictly decrease, so this ends.
-    let (kind, mut data) = loop {
-        let entry = parse(pack, at, format)?;
-        match entry.kind {
-            EntryKind::Whole(kind) => break (kind, inflate(pack, at, &entry)?),
-            EntryKind::Delta { base_offset } => {
-                deltas.push(inflate(pack, at, &entry)?);
-                at = base_offset;
-            }
-        }
-    };
-    for delta in deltas.iter().rev() {
-        data = super::delta::apply(&data, delta, MAX_OBJECT)?;
-    }
-    Ok((kind, data))
 }
 
 #[cfg(test)]

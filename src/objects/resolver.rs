@@ -1,11 +1,12 @@
 //! Resolving delta chains in many packs, keeping recently built bases.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::pack_entry::{self, EntryKind, MAX_OBJECT};
-use crate::error::Result;
+use crate::error::{Result, corrupt};
 use crate::format::object::ObjectType;
 use crate::ids::{ContentId, ObjectFormat};
 
@@ -37,11 +38,12 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    /// The object at `offset` of `pack`, which `id` identifies.
-    pub fn resolve(
+    /// The object at `offset` of the pack `id` identifies. `entry_at` gives the
+    /// bytes of the entry at an offset, which may run past its end.
+    pub fn resolve<'p>(
         &self,
         id: ContentId,
-        pack: &[u8],
+        entry_at: impl Fn(u64) -> Result<Cow<'p, [u8]>>,
         offset: u64,
         format: ObjectFormat,
     ) -> Result<Resolved> {
@@ -52,15 +54,17 @@ impl Resolver {
             if let Some(hit) = self.cache.borrow().entries.get(&(id, at)) {
                 break hit.clone();
             }
-            let entry = pack_entry::parse(pack, at, format)?;
+            let bytes = entry_at(at)?;
+            let entry = pack_entry::parse_entry(&bytes, at, format)?;
+            let data = pack_entry::inflate_entry(&bytes, at, &entry)?;
             match entry.kind {
                 EntryKind::Whole(kind) => {
-                    let value = Arc::new((kind, pack_entry::inflate(pack, at, &entry)?));
+                    let value = Arc::new((kind, data));
                     self.cache.borrow_mut().insert((id, at), value.clone());
                     break value;
                 }
                 EntryKind::Delta { base_offset } => {
-                    chain.push((at, pack_entry::inflate(pack, at, &entry)?));
+                    chain.push((at, data));
                     at = base_offset;
                 }
             }
@@ -71,5 +75,13 @@ impl Resolver {
             self.cache.borrow_mut().insert((id, at), value.clone());
         }
         Ok(value)
+    }
+}
+
+/// An entry source over a whole pack held in memory.
+pub fn within<'p>(pack: &'p [u8]) -> impl Fn(u64) -> Result<Cow<'p, [u8]>> {
+    move |offset| match usize::try_from(offset).ok().and_then(|o| pack.get(o..)) {
+        Some(rest) => Ok(Cow::Borrowed(rest)),
+        None => corrupt("pack entry offset is outside the pack"),
     }
 }

@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 pub use batch::{BatchReader, ObjectInfo};
 pub use history::{AttributeSet, Occurrence};
-pub use packing::{PackOptions, index_pack_file};
+pub use packing::{Incoming, ObjectCheck, PackOptions, index_pack_file};
 
 use crate::error::{Context, Error, Result};
 use crate::ids::{ObjectFormat, Oid};
@@ -208,8 +208,23 @@ impl Git {
         Ok((format, lines.next() == Some("true")))
     }
 
+    /// The branch `HEAD` names, or `None` while it is detached.
+    pub fn head_branch(&self) -> Result<Option<String>> {
+        self.query(&["symbolic-ref", "--quiet", "HEAD"])
+    }
+
     pub fn has_refs(&self) -> Result<bool> {
         Ok(!self.run(["for-each-ref", "--count=1"])?.is_empty())
+    }
+
+    /// The time `date` names, as `--since` would read it.
+    pub fn parse_date(&self, date: &str) -> Result<i64> {
+        let output = self.run(["rev-parse".to_string(), format!("--since={date}")])?;
+        let text = String::from_utf8_lossy(&output);
+        text.trim()
+            .strip_prefix("--max-age=")
+            .and_then(|seconds| seconds.parse().ok())
+            .ok_or_else(|| Error::Usage(format!("cannot read the date `{date}`")))
     }
 
     /// An absolute path inside the repository, as git itself would resolve it.

@@ -31,6 +31,18 @@ impl ObjectType {
         }
     }
 
+    /// Where this kind goes in a pack. History is walked far more often than
+    /// file contents are read, so commits and trees are kept together at the
+    /// front, where ranged reads can fetch them without the blobs.
+    pub fn pack_rank(self) -> u8 {
+        match self {
+            ObjectType::Commit => 0,
+            ObjectType::Tag => 1,
+            ObjectType::Tree => 2,
+            ObjectType::Blob => 3,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             ObjectType::Commit => "commit",

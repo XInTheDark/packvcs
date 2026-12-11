@@ -85,12 +85,14 @@ impl Client {
         let request = FetchRequest {
             wants: refs.values().copied().collect(),
             check_connectivity: true,
-            strict: false,
+            ..FetchRequest::default()
         };
         if request.wants.is_empty() {
             return Ok(FetchOutcome::default());
         }
         let outcome = fetch(&repo, &view, &self.work.repo(), &request)?;
+        // A fetch that succeeds must leave nothing the wanted tips need behind.
+        assert!(outcome.connected, "the fetch left history incomplete");
         for (name, oid) in &refs {
             self.work
                 .git(&["update-ref", &local_name(name), &oid.to_string()]);

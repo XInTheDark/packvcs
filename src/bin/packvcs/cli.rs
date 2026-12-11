@@ -30,6 +30,10 @@ pub enum Command {
         repository: String,
         /// Where to clone to [default: the last part of the address]
         directory: Option<PathBuf>,
+        /// Options for git clone, after `--`, such as `-- --depth 1` or
+        /// `-- --filter=blob:none`
+        #[arg(last = true)]
+        git_options: Vec<String>,
     },
     /// Add or update a git remote in the current repository
     SetupRemote {

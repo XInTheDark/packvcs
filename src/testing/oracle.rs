@@ -115,6 +115,7 @@ fn clone_with_library(reader: &Client, refs: &BTreeMap<String, Oid>) {
         wants: refs.values().copied().collect(),
         check_connectivity: true,
         strict: true,
+        ..FetchRequest::default()
     };
     let outcome = fetch(&repo, &view, &reader.work.repo(), &request).expect("fetch");
     assert!(outcome.connected, "the fetched history is not connected");

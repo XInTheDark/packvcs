@@ -6,6 +6,7 @@ use super::authority::all_leases;
 use super::expiry::live_set;
 use super::index_layers::Layers;
 use super::lease::LeaseKeeper;
+use crate::backend::parallel;
 use crate::error::Result;
 use crate::format::hdag::{Edge, HistoryEdges};
 use crate::ids::ContentId;
@@ -118,12 +119,10 @@ pub(super) fn sweep(
     }
     lease.ensure_held()?;
     let live = live_set(committed, unfolded);
-    let mut deleted = Vec::new();
-    for path in expired.difference(&live) {
-        repo.backend().delete(path)?;
-        deleted.push(path.clone());
-    }
-    Ok(deleted)
+    let doomed: Vec<String> = expired.difference(&live).cloned().collect();
+    let backend = repo.backend();
+    parallel::each(backend.parallelism(), &doomed, |path| backend.delete(path))?;
+    Ok(doomed)
 }
 
 pub(super) fn sweep_leases(repo: &Repository) -> Result<()> {

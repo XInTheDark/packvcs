@@ -17,7 +17,7 @@ use crate::meta::FileRef;
 use crate::pack::chunks::ChunkPackBuilder;
 use crate::repo::RepoView;
 use crate::repo::catalog::{Found, Origin};
-use crate::repo::objects::chunk_payload;
+use crate::repo::chunks::Chunks;
 use crate::state::eval::LiveOp;
 
 #[derive(Clone)]
@@ -207,15 +207,24 @@ fn build(
         return Ok(None);
     }
     let repo = walker.objects.repo;
+    let listing = Some(walker.chunks.sources.listing.as_ref());
+    // Nearly all of each source is copied, so download it whole up front.
+    for at in chunks.values().map(|c| c.0).collect::<BTreeSet<_>>() {
+        repo.container(&sources[at].file, listing)?;
+    }
+    let stored = Chunks::new(repo, walker.chunks);
     let mut builder =
         ChunkPackBuilder::new(repo.cache.staging(), repo.format(), repo.env.random()?)?;
-    for &(at, record) in chunks.values() {
+    // In source order, which keeps the chunks of one file together.
+    let mut ordered: Vec<(usize, ChunkRecord)> = chunks.values().copied().collect();
+    ordered.sort_by_key(|(at, record)| (*at, record.data_offset));
+    for (at, record) in ordered {
         let found = Found {
             pack: sources[at].file.clone(),
             record,
             origin: Origin::Active,
         };
-        builder.copy(&record, &chunk_payload(repo, walker.chunks, &found)?)?;
+        builder.copy(&record, &stored.payload(&found)?)?;
     }
     let Some((container, records)) = builder.finish()? else {
         return Ok(None);

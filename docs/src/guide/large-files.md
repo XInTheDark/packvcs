@@ -23,20 +23,16 @@ Add rules to `.gitattributes` and commit them:
 *.sql    packvcs-chunk=false
 ```
 
-## Compact after pushing big files
+## What a new version costs
 
-A new version of a chunked file is only compared against compacted data. Until you compact, every push uploads all the large-file changes made since the last compaction again.
-
-For example, after pushing an 8 MiB random file and compacting, changing 1 byte of it and pushing uploaded about 1 MiB. Without the compaction in between, the push would have uploaded the whole file once more.
-
-```bash
-packvcs compact origin
-```
+A push uploads only the chunks the repository doesn't hold yet, whether or not earlier pushes have been compacted. For example, after pushing an 8 MiB random file, changing 1 byte of it and pushing uploaded about 1 MiB.
 
 ## Chunk sizes
 
 By default a chunk averages 1 MiB, with a minimum of 256 KiB and a maximum of 4 MiB. These are fixed when the repository is created and can't be changed afterwards. The `--cdc-*` options of [`packvcs init`](../reference/cli.md#packvcs-init) set them if you need something else.
 
-## History is kept in full
+## Downloading less
 
-packvcs has no shallow clones yet, so every clone downloads every version of every large file in the history it fetches.
+A normal clone downloads every version of every large file. A [shallow or partial clone](everyday-git.md#shallow-and-partial-clones) leaves out the old versions you don't need.
+
+When a fetch brings in a new version of a chunked file, it downloads all of that file's chunks, including the ones your clone already has in an older version.

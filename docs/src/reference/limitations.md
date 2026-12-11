@@ -2,7 +2,7 @@
 
 ## Git features
 
-- No shallow or partial clones. `--depth` and `--filter` are refused.
+- Partial clones support only the `blob:none`, `blob:limit`, and `tree:0` filters.
 - No signed pushes.
 - Cloning an empty repository leaves `HEAD` on your own `init.defaultBranch`, because git's helper protocol can't name a branch that doesn't exist yet.
 
@@ -15,8 +15,7 @@
 
 ## Large files
 
-- A new version of a chunked file is deduplicated only against compacted data, so several uncompacted pushes each upload the large-file changes made since the last compaction.
-- Every version of every file is downloaded with its history.
+- A fetch downloads every chunk of a changed file, including the chunks your clone already has in an older version of it.
 
 ## Security
 

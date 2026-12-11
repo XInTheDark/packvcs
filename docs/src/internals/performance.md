@@ -2,7 +2,7 @@
 
 ## On Google Drive
 
-Time is dominated by Drive's API latency, at 50 to 400 ms a call, more than by data size. With a small repository on a home connection, expect roughly 12 s for a push, 4 s for a fetch, and 25 s for a compaction. So the design mostly tries to make fewer calls: one op file per push, one chunk file per push, and a single recursive listing for the whole repository.
+Time is dominated by Drive's API latency, at 50 to 400 ms a call, more than by data size. With a small repository on a home connection, expect roughly 12 s for a push, 4 s for a fetch, and 25 s for a compaction. So the design mostly tries to make fewer calls: one op file per push, one chunk file per push, and a single recursive listing for the whole repository. Through `rclone`, up to 4 independent files are transferred at once.
 
 ## Budgets
 
@@ -33,5 +33,5 @@ cargo bench -- B2 B4
 
 ## Where it slows down
 
-- Every push re-uploads what hasn't been compacted yet, so a long run of pushes without compaction gets steadily slower.
-- Every clone downloads the full history. There are no shallow or partial clones.
+- Every operation reads each push that hasn't been compacted, so a long run of pushes without compaction gets steadily slower.
+- A fetch downloads every chunk of a changed large file, including those the clone already has from an older version.

@@ -41,7 +41,7 @@ packvcs doesn't encrypt anything itself. If you don't want your provider to be a
 
 ## A local disk or network drive
 
-You can point packvcs straight at a directory, but then it counts as a mounted directory. If nothing ever compacts the repository, each push uploads its whole history again. For a disk this machine can reach, go through `rclone`'s local backend instead, which can compact:
+You can point packvcs straight at a directory, but then it counts as a mounted directory, and nothing can compact it through that path. If nothing compacts a repository, every operation has to read each push ever made, so it gets slower and slower. For a disk this machine can reach, go through `rclone`'s local backend instead, which can compact:
 
 ```bash
 packvcs init rclone://:local:/Volumes/backup/project

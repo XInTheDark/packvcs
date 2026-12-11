@@ -2,6 +2,7 @@
 
 pub mod lock;
 pub mod mount;
+pub mod parallel;
 pub mod rclone;
 pub mod url;
 
@@ -101,6 +102,11 @@ pub trait Backend: Send + Sync {
     fn delete(&self, path: &str) -> Result<()>;
 
     fn durability_class(&self) -> DurabilityClass;
+
+    /// How many requests are worth making at once.
+    fn parallelism(&self) -> usize {
+        1
+    }
 
     /// Whether ranged reads are cheap enough to prefer for large containers.
     fn supports_ranges(&self) -> bool {

@@ -57,8 +57,10 @@ fn drop_temp(setup: &Setup) -> (BTreeSet<String>, u64) {
 fn active_holds(client: &Client, blob: Oid) -> bool {
     let repo = client.open().expect("open");
     let view = repo.view(Guard::Reader).expect("view");
-    let found = view.object_catalog().locate_active(&repo, blob);
-    found.expect("lookup").is_some()
+    let found = view.object_catalog().locate(&repo, blob);
+    found
+        .expect("lookup")
+        .is_some_and(|f| f.origin == Origin::Active)
 }
 
 /// Quarantined data is uploaded again, and the old copy is purged on schedule.

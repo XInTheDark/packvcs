@@ -13,7 +13,7 @@ The usual checks still apply to a push made after someone else's has arrived:
 - A push that isn't a fast-forward is rejected, and git tells you to fetch first.
 - `--force`, `--force-with-lease`, `--atomic`, `--dry-run`, `--delete`, `--mirror`, and `--prune` work. See [Git support](../reference/git-support.md) for the details.
 
-Each push uploads everything the repository doesn't hold in compacted form, so pushes grow slowly until the next compaction.
+A push uploads only what the repository doesn't hold yet.
 
 ## Fetching
 
@@ -25,6 +25,30 @@ git fetch --prune
 
 Because a collision leaves a branch at its older value, a fetch can occasionally report a "forced update" even though nobody forced anything. Your commit is then in a conflict ref.
 
+## Shallow and partial clones
+
+When a repository has a long history, or old versions of large files, you can clone only part of it. A shallow clone leaves out older commits:
+
+```bash
+git clone --depth 1 packvcs::rclone://gdrive:repos/project
+```
+
+A partial clone has all the commits, but leaves file contents behind until something needs them:
+
+```bash
+git clone --filter=blob:none packvcs::rclone://gdrive:repos/project
+```
+
+With `packvcs clone`, which also sets up conflict refs, put the git options after `--`:
+
+```bash
+packvcs clone rclone://gdrive:repos/project -- --filter=blob:none
+```
+
+`--shallow-since`, `--shallow-exclude`, `git fetch --deepen`, `git fetch --unshallow`, and the `blob:limit=<size>` and `tree:0` filters work too.
+
+packvcs can read just the parts it needs from large packs, so these save the most on repositories with a long history. On a small repository they save little, and a partial clone can even take longer than a full one, because git fetches the files in a second step. In a partial clone, commands that read old versions, such as `git log -p` or `git blame`, fetch them as they go, and each of those fetches takes a few seconds on Drive.
+
 ## Branches, tags, and HEAD
 
 Branches and tags work as usual. `HEAD`, the branch a fresh clone checks out, is set when you create the repository:
@@ -32,6 +56,8 @@ Branches and tags work as usual. `HEAD`, the branch a fresh clone checks out, is
 ```bash
 packvcs init rclone://gdrive:repos/project --initial-branch trunk
 ```
+
+If the first push to a new repository doesn't include that branch, `HEAD` moves to one of the branches you did push: the one you have checked out, else `main` or `master`. The push says so. This doesn't happen with `--atomic`.
 
 You can change it later to any branch the remote has:
 

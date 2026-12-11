@@ -140,6 +140,10 @@ impl Backend for SimConnector {
         Ok(())
     }
 
+    fn parallelism(&self) -> usize {
+        4
+    }
+
     fn durability_class(&self) -> DurabilityClass {
         if self.direct() {
             DurabilityClass::DirectConfirmed

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::remote::Repository;
+use crate::backend::parallel;
 use crate::error::{Error, Result};
 use crate::ids::ContentId;
 use crate::meta::layout::{FileClass, MANIFESTS, OPS, classify};
@@ -129,6 +130,8 @@ impl Repository {
         read: &mut BTreeSet<String>,
         history: &mut History,
     ) -> Result<()> {
+        let unread = manifest.history_dag_layers.iter();
+        self.download_all(unread.filter(|f| !read.contains(&f.path)), Some(listing))?;
         for file in &manifest.history_dag_layers {
             if read.insert(file.path.clone()) {
                 let edges = self.history_layer(file, Some(listing))?;
@@ -141,15 +144,19 @@ impl Repository {
 
     /// `folded` holds the ops history layers record, which only folded ops are.
     fn load_ops(&self, listing: &Listing, folded: &Dag) -> Result<BTreeMap<ContentId, Arc<Op>>> {
+        let wanted: Vec<(&str, ContentId)> = listing
+            .paths_in(OPS)
+            .filter_map(|path| match classify(path) {
+                Some(FileClass::Op { id }) if !folded.contains(&id) => Some((path, id)),
+                _ => None,
+            })
+            .collect();
+        let read = parallel::each(self.backend().parallelism(), &wanted, |&(path, id)| {
+            self.metadata_file(path, id, listing)
+        })?;
         let mut found = BTreeMap::new();
-        for path in listing.paths_in(OPS) {
-            let Some(FileClass::Op { id }) = classify(path) else {
-                continue;
-            };
-            if folded.contains(&id) {
-                continue;
-            }
-            let Some(bytes) = self.metadata_file(path, id, listing)? else {
+        for ((path, id), bytes) in wanted.into_iter().zip(read) {
+            let Some(bytes) = bytes else {
                 continue;
             };
             match Op::decode(&bytes) {

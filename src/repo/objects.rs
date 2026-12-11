@@ -1,29 +1,70 @@
-//! Reading objects, ancestry and chunked blobs from a view's remote packs.
+//! Reading objects and ancestry from a view's remote packs.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::io::Write;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use super::catalog::{ChunkCatalog, Found, ObjectCatalog};
+use super::catalog::{Found, ObjectCatalog};
+use super::ranges::SectionReader;
 use super::remote::Repository;
-use crate::error::{Context, Result, corrupt};
+use crate::error::{Result, corrupt};
 use crate::format::envelope::section;
 use crate::format::object::{ObjectType, Storage};
-use crate::format::pvc::{ChunkRecord, Compression};
-use crate::format::pvk::{CdcRecipe, ObjectRecord, decode_commit_parents, decode_recipes};
-use crate::format::reader::inflate_zstd;
+use crate::format::pvk::{
+    CdcRecipe, CommitParents, ObjectRecord, decode_commit_parents, decode_recipes,
+};
 use crate::ids::{ContentId, Oid};
+use crate::meta::FileRef;
 use crate::objects::links::tag_target;
 use crate::objects::resolver::Resolver;
 use crate::objects::walk::ObjectProvider;
 use crate::state::ancestry::Ancestry;
 
+/// The `GIT_PACK` entries of one pack, found through its index.
+pub struct PackEntries {
+    pub id: ContentId,
+    bytes: SectionReader,
+    /// `(offset, length, oid)` of every entry, by offset.
+    entries: Vec<(u64, u64, Oid)>,
+}
+
+impl PackEntries {
+    fn span(&self, offset: u64) -> Result<(u64, u64, Oid)> {
+        match self.entries.binary_search_by_key(&offset, |e| e.0) {
+            Ok(at) => Ok(self.entries[at]),
+            Err(_) => corrupt("a delta base is not an indexed entry"),
+        }
+    }
+
+    /// The bytes of the entry at `offset`.
+    pub fn entry(&self, repo: &Repository, offset: u64) -> Result<Cow<'_, [u8]>> {
+        let (offset, length, _) = self.span(offset)?;
+        self.bytes.read(repo, offset, length)
+    }
+
+    /// The object stored by the entry at `offset`.
+    pub fn oid_at(&self, offset: u64) -> Result<Oid> {
+        Ok(self.span(offset)?.2)
+    }
+
+    /// Fetches the `(offset, length)` ranges that are about to be read.
+    pub fn prefetch(
+        &self,
+        repo: &Repository,
+        ranges: impl IntoIterator<Item = (u64, u64)>,
+    ) -> Result<()> {
+        self.bytes.prefetch(repo, ranges)
+    }
+}
+
 pub struct RemoteObjects<'a> {
     pub repo: &'a Repository,
     pub catalog: &'a ObjectCatalog,
     resolver: Resolver,
-    parents: RefCell<HashMap<Oid, Vec<Oid>>>,
+    packs: RefCell<HashMap<String, Rc<PackEntries>>>,
+    commits: RefCell<HashMap<Oid, Rc<CommitParents>>>,
     loaded: RefCell<BTreeSet<String>>,
     recipes: RefCell<HashMap<String, Arc<Vec<CdcRecipe>>>>,
 }
@@ -34,7 +75,8 @@ impl<'a> RemoteObjects<'a> {
             repo,
             catalog,
             resolver: Resolver::default(),
-            parents: RefCell::default(),
+            packs: RefCell::default(),
+            commits: RefCell::default(),
             loaded: RefCell::default(),
             recipes: RefCell::default(),
         }
@@ -44,18 +86,42 @@ impl<'a> RemoteObjects<'a> {
         self.catalog.locate(self.repo, oid)
     }
 
+    /// The entries of a pack, opened once.
+    pub fn entries(&self, pack: &FileRef) -> Result<Rc<PackEntries>> {
+        if let Some(open) = self.packs.borrow().get(&pack.path) {
+            return Ok(open.clone());
+        }
+        let listing = self.catalog.sources.listing.clone();
+        let index = self.repo.pack_index(pack, Some(&listing))?;
+        let mut entries: Vec<(u64, u64, Oid)> = index
+            .iter()
+            .filter(|r| r.storage != Storage::CdcRecipe)
+            .map(|r| (r.data_offset, r.compressed_size, r.oid))
+            .collect();
+        entries.sort_unstable();
+        let open = Rc::new(PackEntries {
+            id: pack.id()?,
+            bytes: SectionReader::open(self.repo, pack, section::GIT_PACK, listing)?,
+            entries,
+        });
+        self.packs
+            .borrow_mut()
+            .insert(pack.path.clone(), open.clone());
+        Ok(open)
+    }
+
     /// Reads a Git-stored object and verifies that it hashes to `found`'s id.
     pub fn read_stored(&self, found: &Found<ObjectRecord>) -> Result<(ObjectType, Vec<u8>)> {
         if found.record.storage == Storage::CdcRecipe {
             return corrupt(format!("{} is chunked, not a pack entry", found.record.oid));
         }
-        let listing = Some(self.catalog.sources.listing.as_ref());
-        let container = self.repo.container(&found.pack, listing)?;
-        let pack = container.slice(section::GIT_PACK)?;
-        let offset = found.record.data_offset;
-        let resolved = self
-            .resolver
-            .resolve(found.pack.id()?, pack, offset, self.repo.format())?;
+        let pack = self.entries(&found.pack)?;
+        let resolved = self.resolver.resolve(
+            pack.id,
+            |at| pack.entry(self.repo, at),
+            found.record.data_offset,
+            self.repo.format(),
+        )?;
         let (kind, data) = (resolved.0, resolved.1.clone());
         verify_object(found.record.oid, kind, &data)?;
         Ok((kind, data))
@@ -84,7 +150,7 @@ impl<'a> RemoteObjects<'a> {
         }
     }
 
-    fn load_parents(&self, found: &Found<ObjectRecord>) -> Result<()> {
+    fn load_commits(&self, found: &Found<ObjectRecord>) -> Result<()> {
         if !self.loaded.borrow_mut().insert(found.pack.path.clone()) {
             return Ok(());
         }
@@ -92,16 +158,17 @@ impl<'a> RemoteObjects<'a> {
         let bytes = self
             .repo
             .section(&found.pack, section::COMMIT_PARENTS, listing)?;
-        let mut parents = self.parents.borrow_mut();
+        let mut commits = self.commits.borrow_mut();
         for commit in decode_commit_parents(&bytes, self.repo.format())? {
-            parents.insert(commit.oid, commit.parents);
+            commits.insert(commit.oid, Rc::new(commit));
         }
         Ok(())
     }
 
-    /// Parents of a commit, read only from remote packs.
-    pub fn parents(&self, oid: Oid) -> Result<Option<Vec<Oid>>> {
-        if let Some(known) = self.parents.borrow().get(&oid) {
+    /// Parents and committer time of a commit, read only from remote packs.
+    /// `None` if `oid` is not a commit held there.
+    pub fn commit(&self, oid: Oid) -> Result<Option<Rc<CommitParents>>> {
+        if let Some(known) = self.commits.borrow().get(&oid) {
             return Ok(Some(known.clone()));
         }
         let Some(found) = self.locate(oid)? else {
@@ -113,14 +180,14 @@ impl<'a> RemoteObjects<'a> {
         if found.record.object_type != ObjectType::Commit {
             return Ok(None);
         }
-        self.load_parents(&found)?;
-        Ok(self.parents.borrow().get(&oid).cloned())
+        self.load_commits(&found)?;
+        Ok(self.commits.borrow().get(&oid).cloned())
     }
 
     /// Follows annotated tags down to what they name.
     pub fn peel(&self, mut oid: Oid) -> Result<Oid> {
         loop {
-            if self.parents.borrow().contains_key(&oid) {
+            if self.commits.borrow().contains_key(&oid) {
                 return Ok(oid);
             }
             match self.locate(oid)? {
@@ -138,9 +205,11 @@ impl<'a> RemoteObjects<'a> {
         let mut queue: VecDeque<Oid> = tips.into_iter().collect();
         let mut seen = HashSet::new();
         while let Some(next) = queue.pop_front() {
-            let commit = self.peel(next)?;
-            if seen.insert(commit) {
-                queue.extend(self.parents(commit)?.into_iter().flatten());
+            let oid = self.peel(next)?;
+            if seen.insert(oid)
+                && let Some(commit) = self.commit(oid)?
+            {
+                queue.extend(commit.parents.iter().copied());
             }
         }
         Ok(seen)
@@ -156,8 +225,10 @@ impl Ancestry for RemoteObjects<'_> {
             if next == target {
                 return Ok(true);
             }
-            if seen.insert(next) {
-                queue.extend(self.parents(next)?.into_iter().flatten());
+            if seen.insert(next)
+                && let Some(commit) = self.commit(next)?
+            {
+                queue.extend(commit.parents.iter().copied());
             }
         }
         Ok(false)
@@ -187,73 +258,6 @@ pub fn verify_object(oid: Oid, kind: ObjectType, data: &[u8]) -> Result<()> {
         .map_err(|e| crate::Error::Integrity(format!("object {oid}: {e}")))?;
     if Oid::from(found) != oid {
         return corrupt(format!("object {oid} does not hash to its id"));
-    }
-    Ok(())
-}
-
-/// Decompresses one chunk payload and verifies its id.
-pub fn decode_chunk(record: &ChunkRecord, stored: &[u8]) -> Result<Vec<u8>> {
-    let raw = match record.compression {
-        Compression::None => stored.to_vec(),
-        Compression::Zstd => inflate_zstd(stored, record.resolved_size)?,
-    };
-    if raw.len() as u64 != record.resolved_size || ContentId::of(&raw) != record.id {
-        return corrupt(format!("chunk {} is damaged", record.id));
-    }
-    Ok(raw)
-}
-
-/// The stored bytes of a located chunk.
-pub fn chunk_payload(
-    repo: &Repository,
-    catalog: &ChunkCatalog,
-    found: &Found<ChunkRecord>,
-) -> Result<Vec<u8>> {
-    let listing = Some(catalog.sources.listing.as_ref());
-    let container = repo.container(&found.pack, listing)?;
-    let data = container.slice(section::CHUNK_DATA)?;
-    let start = usize::try_from(found.record.data_offset).unwrap_or(usize::MAX);
-    let length = usize::try_from(found.record.compressed_size).unwrap_or(usize::MAX);
-    match start
-        .checked_add(length)
-        .and_then(|end| data.get(start..end))
-    {
-        Some(bytes) => Ok(bytes.to_vec()),
-        None => corrupt(format!("{}: chunk lies outside the data", found.pack.path)),
-    }
-}
-
-/// Streams a chunked blob into `sink`, verifying every chunk and the blob id.
-pub fn reassemble(
-    repo: &Repository,
-    chunks: &ChunkCatalog,
-    recipe: &CdcRecipe,
-    sink: &mut dyn Write,
-) -> Result<()> {
-    let mut hasher = gix_hash::hasher(recipe.blob_oid.format().kind());
-    hasher.update(format!("blob {}\0", recipe.resolved_size).as_bytes());
-    for chunk in &recipe.chunks {
-        let Some(found) = chunks.locate(repo, chunk.id)? else {
-            return corrupt(format!(
-                "chunk {} of blob {} is in no pack",
-                chunk.id, recipe.blob_oid
-            ));
-        };
-        let raw = decode_chunk(&found.record, &chunk_payload(repo, chunks, &found)?)?;
-        if raw.len() as u64 != chunk.raw_len {
-            return corrupt(format!("chunk {} has an unexpected length", chunk.id));
-        }
-        hasher.update(&raw);
-        sink.write_all(&raw).context("writing a reassembled blob")?;
-    }
-    let found = hasher
-        .try_finalize()
-        .map_err(|e| crate::Error::Integrity(format!("blob {}: {e}", recipe.blob_oid)))?;
-    if Oid::from(found) != recipe.blob_oid {
-        return corrupt(format!(
-            "reassembled blob does not hash to {}",
-            recipe.blob_oid
-        ));
     }
     Ok(())
 }

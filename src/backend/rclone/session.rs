@@ -286,4 +286,9 @@ impl Backend for RcloneBackend {
     fn durability_class(&self) -> DurabilityClass {
         DurabilityClass::DirectConfirmed
     }
+
+    /// Enough to hide round trips without tripping a provider's rate limit.
+    fn parallelism(&self) -> usize {
+        4
+    }
 }

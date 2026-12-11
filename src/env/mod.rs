@@ -3,6 +3,7 @@
 mod client_id;
 mod dirs;
 mod entropy;
+mod meter;
 mod report;
 
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 pub use client_id::{ClientId, load_or_create_client_id};
 pub use dirs::Dirs;
 pub use entropy::{Entropy, SystemEntropy};
+pub use meter::{Meter, mebibytes};
 pub use report::{MemoryReporter, Reporter, StderrReporter};
 
 use crate::clock::{Clock, SystemClock};
@@ -40,6 +42,15 @@ impl Env {
 
     pub fn warn(&self, message: impl AsRef<str>) {
         self.reporter.warn(message.as_ref());
+    }
+
+    pub fn note(&self, message: impl AsRef<str>) {
+        self.reporter.note(message.as_ref());
+    }
+
+    /// A meter for `total` bytes, if that is enough to be worth one.
+    pub fn meter(&self, verb: &'static str, total: u64) -> Option<Meter<'_>> {
+        Meter::new(self.reporter.as_ref(), verb, total)
     }
 
     pub fn now(&self) -> u64 {

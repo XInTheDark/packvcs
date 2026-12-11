@@ -1,16 +1,29 @@
-//! Destination for non-fatal warnings.
+//! Destination for warnings, notes and progress.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub trait Reporter: Send + Sync {
     fn warn(&self, message: &str);
+
+    /// Something worth telling that is not a problem.
+    fn note(&self, message: &str) {
+        self.warn(message);
+    }
+
+    /// A progress line, replacing the one before; `done` keeps it.
+    fn status(&self, _line: &str, _done: bool) {}
+
+    /// Whether progress lines are wanted at all.
+    fn show_progress(&self, _show: bool) {}
 }
 
 /// Prints each distinct warning once per process.
 #[derive(Default)]
 pub struct StderrReporter {
     seen: Mutex<HashSet<String>>,
+    progress: AtomicBool,
 }
 
 impl Reporter for StderrReporter {
@@ -20,9 +33,25 @@ impl Reporter for StderrReporter {
             eprintln!("packvcs: warning: {message}");
         }
     }
+
+    fn note(&self, message: &str) {
+        eprintln!("packvcs: {message}");
+    }
+
+    fn status(&self, line: &str, done: bool) {
+        if self.progress.load(Ordering::Relaxed) {
+            let end = if done { "\n" } else { "" };
+            // Trailing spaces cover what a longer line before left behind.
+            eprint!("\rpackvcs: {line}    {end}");
+        }
+    }
+
+    fn show_progress(&self, show: bool) {
+        self.progress.store(show, Ordering::Relaxed);
+    }
 }
 
-/// Collects warnings so callers can inspect them.
+/// Collects messages so callers can inspect them.
 #[derive(Default)]
 pub struct MemoryReporter {
     messages: Mutex<Vec<String>>,

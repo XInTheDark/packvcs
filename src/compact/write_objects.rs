@@ -1,5 +1,6 @@
 //! Writing the new live pack and the quarantine pack of dead objects.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -8,7 +9,7 @@ use super::reach::{Reached, Walker};
 use crate::error::{Context, Result};
 use crate::format::envelope::{ContainerKind, section};
 use crate::format::pvk::{CdcRecipe, ObjectRecord};
-use crate::gitcli::{Git, PackOptions};
+use crate::gitcli::{Git, Incoming, PackOptions};
 use crate::ids::Oid;
 use crate::meta::FileRef;
 use crate::pack::objects::build_pack;
@@ -29,6 +30,13 @@ pub(super) struct Written {
 enum Pick {
     Git(usize, ObjectRecord),
     Chunked(usize, ObjectRecord),
+}
+
+/// Where an entry of source pack `source` goes in the new one: by kind, then
+/// newest source first, keeping the order that source had.
+fn place(record: &ObjectRecord, source: usize) -> (u8, Reverse<usize>, u64) {
+    let rank = record.object_type.pack_rank();
+    (rank, Reverse(source), record.data_offset)
 }
 
 /// A Git object while a delta pass can handle it, a recipe beyond that.
@@ -78,11 +86,12 @@ impl ObjectWriter<'_> {
             used: BTreeSet::new(),
             recipes: Vec::new(),
         };
+        let mut ordered = Vec::new();
         for (&oid, &copies) in objects {
             match pick(copies, ceiling) {
                 Some(Pick::Git(at, record)) => {
                     let hint = self.reached.get(&oid).and_then(|r| r.1.clone());
-                    contents.git.push((oid, hint.unwrap_or_default()));
+                    ordered.push((place(&record, at), (oid, hint.unwrap_or_default())));
                     contents.largest = contents.largest.max(record.resolved_size);
                     contents.used.insert(at);
                 }
@@ -97,6 +106,8 @@ impl ObjectWriter<'_> {
                 None => {}
             }
         }
+        ordered.sort_by_key(|(place, _)| *place);
+        contents.git = ordered.into_iter().map(|(_, entry)| entry).collect();
         Ok(contents)
     }
 
@@ -109,7 +120,11 @@ impl ObjectWriter<'_> {
         for &at in used {
             let container = repo.container(&self.sources[at].file, listing)?;
             let pack = container.slice(section::GIT_PACK)?;
-            git.index_pack_stdin("compaction", false, |sink: &mut dyn Write| {
+            let incoming = Incoming {
+                keep: "compaction",
+                ..Incoming::default()
+            };
+            git.index_pack_stdin(&incoming, |sink: &mut dyn Write| {
                 sink.write_all(pack).context("loading a source pack")
             })?;
         }

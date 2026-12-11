@@ -59,13 +59,14 @@ impl Walker<'_> {
     }
 
     /// Splits live ops into those whose data is all present and those that, or
-    /// whose ancestors, refer to something lost.
+    /// whose ancestors, refer to something lost. `known` holds objects already
+    /// walked to the end and found complete.
     pub fn check_ops(
         &self,
         base: impl IntoIterator<Item = Oid>,
         live: &[LiveOp],
+        mut known: HashSet<Oid>,
     ) -> Result<(Vec<LiveOp>, BTreeSet<ContentId>)> {
-        let mut known = HashSet::new();
         let settled = self.walk(base, &known)?;
         if !settled.complete {
             return corrupt(

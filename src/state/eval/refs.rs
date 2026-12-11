@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::align::RefChange;
-use super::{Evaluator, RefState};
+use super::{Evaluator, OpSet, RefState};
 use crate::error::Result;
 use crate::ids::{ContentId, Oid};
 use crate::meta::refname::{ConflictOwner, conflict_ref};
@@ -20,12 +20,17 @@ pub(super) struct RefDecision {
 }
 
 impl Evaluator<'_> {
-    /// The members of `indices` that no other member causally follows.
+    /// The members of `indices` that no other member causally follows. Linear
+    /// in their number: pushes nobody compacts can pile up.
     pub(super) fn causal_leaves(&self, indices: &[usize]) -> Vec<usize> {
+        let mut followed = OpSet::empty(self.ops.len());
+        for &index in indices {
+            followed.union_with(&self.ancestors[index]);
+        }
         indices
             .iter()
             .copied()
-            .filter(|i| !indices.iter().any(|k| self.ancestors[*k].contains(*i)))
+            .filter(|i| !followed.contains(*i))
             .collect()
     }
 

@@ -11,12 +11,15 @@ pub struct Link {
     pub oid: Oid,
     /// File name for tree entries, used as a delta and attribute hint.
     pub name: Option<Vec<u8>>,
+    /// A tree entry that is a file rather than a directory.
+    pub file: bool,
 }
 
 fn link(id: impl Into<gix_hash::ObjectId>) -> Link {
     Link {
         oid: Oid::from(id.into()),
         name: None,
+        file: false,
     }
 }
 
@@ -56,7 +59,11 @@ pub fn links(kind: ObjectType, data: &[u8], format: ObjectFormat) -> Result<Vec<
             let info = commit_info(data, format)?;
             std::iter::once(info.tree)
                 .chain(info.parents)
-                .map(|oid| Link { oid, name: None })
+                .map(|oid| Link {
+                    oid,
+                    name: None,
+                    file: false,
+                })
                 .collect()
         }
         ObjectType::Tree => {
@@ -67,6 +74,7 @@ pub fn links(kind: ObjectType, data: &[u8], format: ObjectFormat) -> Result<Vec<
                 .map(|entry| Link {
                     oid: Oid::from(entry.oid.to_owned()),
                     name: Some(entry.filename.to_vec()),
+                    file: !entry.mode.is_tree(),
                 })
                 .collect()
         }

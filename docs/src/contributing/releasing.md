@@ -1,6 +1,6 @@
 # Releasing
 
-1. Set the new version in `Cargo.toml`, then run `cargo build` so `Cargo.lock` picks it up.
+1. Set the new version in `Cargo.toml`, then run `cargo build` so `Cargo.lock` picks it up. In `CHANGELOG.md`, move the Unreleased entries under a heading for that version.
 2. Commit and push to `main`, and wait for CI to pass.
 3. Tag that commit with the same version and push the tag:
 

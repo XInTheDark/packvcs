@@ -7,7 +7,7 @@ packvcs lets you keep git repositories on Google Drive, on any other [`rclone`](
 ## Why you might want it
 
 - You already pay for (or get free) cloud storage, and you'd like a private git remote in it without signing up for anything else.
-- You have big binary files in your project. packvcs splits them into chunks, so after a compaction, editing one only uploads the parts that changed. There's no LFS server to set up.
+- You have big binary files in your project. packvcs splits them into chunks, so editing one only uploads the parts that changed. There's no LFS server to set up.
 - If 2 machines push the same branch at the same moment, neither one overwrites the other. Both commits are kept for you to merge.
 - If you delete a branch or force push over something you needed, you can get it back for 30 days.
 

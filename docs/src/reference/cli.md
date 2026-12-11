@@ -38,10 +38,18 @@ The `--cdc-*` values can't be changed after the repository is created.
 ## packvcs clone
 
 ```text
-packvcs clone <repository> [directory]
+packvcs clone <repository> [directory] [-- <git options>]
 ```
 
 Runs `git clone`, adds the refspec for [conflict refs](../guide/conflicts.md), and fetches them. Without a directory it uses the last part of the address, minus any `.git`.
+
+Anything after `--` is passed to `git clone`:
+
+```bash
+packvcs clone rclone://gdrive:repos/project -- --depth 1
+```
+
+`--depth`, `--shallow-since`, and `--shallow-exclude` apply to the fetch of conflict refs too, so it doesn't bring back the history you left out.
 
 ## packvcs setup-remote
 

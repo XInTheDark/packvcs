@@ -1,5 +1,6 @@
 //! Creating and installing packs.
 
+use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
@@ -43,19 +44,67 @@ impl PackOptions {
     }
 }
 
+/// How much `index-pack` verifies about what it installs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectCheck {
+    #[default]
+    None,
+    /// `--fsck-objects`.
+    Contents,
+    /// `--strict`: contents, and that nothing linked to is missing.
+    ContentsAndLinks,
+}
+
+/// A pack being installed from a stream.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Incoming<'a> {
+    /// Message of the `.keep` file.
+    pub keep: &'a str,
+    pub check: ObjectCheck,
+    /// Deltas may name bases the repository already holds.
+    pub thin: bool,
+    /// Mark the pack as a partial clone's.
+    pub promisor: bool,
+    /// Shallow boundaries to judge by, instead of the repository's own.
+    pub shallow: Option<&'a Path>,
+}
+
+impl Incoming<'_> {
+    fn arguments(&self) -> Vec<OsString> {
+        let mut arguments: Vec<OsString> = Vec::new();
+        if let Some(path) = self.shallow {
+            arguments.extend(["--shallow-file".into(), path.into()]);
+        }
+        arguments.extend(["index-pack".into(), "--stdin".into()]);
+        arguments.push(format!("--keep={}", self.keep).into());
+        match self.check {
+            ObjectCheck::None => {}
+            ObjectCheck::Contents => arguments.push("--fsck-objects".into()),
+            ObjectCheck::ContentsAndLinks => arguments.push("--strict".into()),
+        }
+        if self.thin {
+            arguments.push("--fix-thin".into());
+        }
+        if self.promisor {
+            arguments.push("--promisor".into());
+        }
+        arguments
+    }
+}
+
 impl Git {
     /// Packs exactly the listed objects into `target`. The list is explicit and
     /// never `--revs`: chunked blobs are deliberately absent from Git packs.
+    /// Git writes the objects in the order given, apart from delta bases and
+    /// tagged tips, so the caller decides what sits together.
     pub fn pack_objects(
         &self,
         objects: &[(Oid, Vec<u8>)],
         options: PackOptions,
         target: &Path,
     ) -> Result<()> {
-        let mut sorted: Vec<&(Oid, Vec<u8>)> = objects.iter().collect();
-        sorted.sort_by_key(|a| a.0);
         let mut input = Vec::new();
-        for (oid, hint) in sorted {
+        for (oid, hint) in objects {
             input.extend_from_slice(oid.to_string().as_bytes());
             input.push(b' ');
             input.extend(hint.iter().map(|&b| if b == b'\n' { b'_' } else { b }));
@@ -68,16 +117,11 @@ impl Git {
     /// if git created one.
     pub fn index_pack_stdin(
         &self,
-        keep: &str,
-        strict: bool,
+        incoming: &Incoming<'_>,
         write: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<Option<String>> {
         let mut command = self.command();
-        command.args(["index-pack", "--stdin"]);
-        command.arg(format!("--keep={keep}"));
-        if strict {
-            command.arg("--strict");
-        }
+        command.args(incoming.arguments());
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

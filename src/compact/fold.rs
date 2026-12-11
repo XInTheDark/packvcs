@@ -51,19 +51,25 @@ fn base_state(view: &RepoView) -> RefState {
 
 fn decide(walker: &Walker<'_>, view: &RepoView) -> Result<Folding> {
     let base = base_state(view);
-    let (ops, mut lost) = walker.check_ops(roots(&base), &view.ops.live)?;
-    let resolution = if lost.is_empty() {
-        view.resolution.clone()
-    } else {
+    // Usually nothing is lost, and then one walk of the resolved state covers
+    // nearly all that the checks of the manifest and the ops have to see.
+    let mut outcome = walker.walk(roots(&view.resolution.state), &HashSet::new())?;
+    let known = match outcome.complete {
+        true => outcome.reached.keys().copied().collect(),
+        false => HashSet::new(),
+    };
+    let (ops, mut lost) = walker.check_ops(roots(&base), &view.ops.live, known)?;
+    let mut resolution = view.resolution.clone();
+    if !lost.is_empty() {
         for id in &lost {
             walker.objects.repo.env.warn(format!(
                 "quarantining push {}: data it needs no longer exists",
                 id.short()
             ));
         }
-        eval::resolve(&base, &ops, walker.objects)?
-    };
-    let outcome = walker.walk(roots(&resolution.state), &HashSet::new())?;
+        resolution = eval::resolve(&base, &ops, walker.objects)?;
+        outcome = walker.walk(roots(&resolution.state), &HashSet::new())?;
+    }
     if !outcome.complete {
         return corrupt("resolved refs reach missing objects");
     }
@@ -125,12 +131,27 @@ fn nothing_to_fold(view: &RepoView, folding: &Folding, repacked: &Repacked) -> b
         && repacked.chunks.dead.is_none()
 }
 
+/// Compaction reads nearly all of these, so fetching them together saves
+/// round trips.
+fn download_inputs(repo: &Repository, view: &RepoView) -> Result<()> {
+    let m = &view.effective;
+    let files = m
+        .active_packs
+        .iter()
+        .chain(&m.active_chunk_packs)
+        .chain(&m.pack_index_layers)
+        .chain(&m.chunk_index_layers)
+        .chain(view.ops.live.iter().flat_map(|o| o.op.files()));
+    repo.download_small(files, Some(view.listing.as_ref()))
+}
+
 pub(super) fn fold(
     repo: &Repository,
     view: &RepoView,
     lease: &LeaseKeeper<'_>,
     options: &Options,
 ) -> Result<Report> {
+    download_inputs(repo, view)?;
     let catalog = view.object_catalog();
     let chunk_catalog = view.chunk_catalog();
     let objects = RemoteObjects::new(repo, &catalog);

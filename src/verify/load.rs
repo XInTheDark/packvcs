@@ -5,6 +5,7 @@ use std::fs::File;
 use std::path::Path;
 
 use super::Report;
+use crate::backend::parallel;
 use crate::digest::Digests;
 use crate::error::{Context, Error, Result, corrupt};
 use crate::format::bytes::SharedBytes;
@@ -108,8 +109,12 @@ impl Stored {
             layers: BTreeMap::new(),
             _downloads: downloads,
         };
-        for file in declared(view) {
-            match stored.add(repo, &file, &directory) {
+        let files: Vec<FileRef> = declared(view).into_iter().collect();
+        let parallelism = repo.backend().parallelism();
+        // Each failure belongs to its file; none stops the others.
+        let opened = parallel::each(parallelism, &files, |file| Ok(open(repo, file, &directory)))?;
+        for (file, container) in files.into_iter().zip(opened) {
+            match container.and_then(|c| stored.add(repo, &file, c)) {
                 Ok(()) => report.containers += 1,
                 Err(e @ (Error::Integrity(_) | Error::Io(_))) => {
                     report.problem(format!("{}: {e}", file.path));
@@ -120,8 +125,7 @@ impl Stored {
         Ok(stored)
     }
 
-    fn add(&mut self, repo: &Repository, file: &FileRef, directory: &Path) -> Result<()> {
-        let container = open(repo, file, directory)?;
+    fn add(&mut self, repo: &Repository, file: &FileRef, container: Container) -> Result<()> {
         let path = file.path.clone();
         match file.kind() {
             Some(ContainerKind::Pack) => {

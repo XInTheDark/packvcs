@@ -15,6 +15,7 @@ pub mod rescue;
 pub mod routing;
 pub mod scale;
 pub mod support;
+pub mod transfer;
 pub mod writeback;
 
 /// Expands to one test per scenario, each in a world made by `$world`.
@@ -69,6 +70,13 @@ macro_rules! scenario_tests {
             scale::t12c_corrupt_ranged_read,
             scale::t12d_single_lock_fetch,
             scale::t12e_ranged_read_past_a_damaged_duplicate,
+            transfer::d1_pushes_send_only_new_data,
+            transfer::d1_data_of_a_discarded_push_is_rescued,
+            transfer::d2_fetch_after_compaction_reads_only_what_is_new,
+            transfer::d3_head_follows_the_first_branch,
+            transfer::d4_stuck_compaction_is_explained,
+            transfer::d5_packs_keep_history_ahead_of_blobs,
+            transfer::d6_scattered_reads_become_one_download,
         );
 
         #[test]

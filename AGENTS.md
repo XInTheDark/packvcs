@@ -105,6 +105,7 @@ for that version.
 | A limitation, added or lifted | `docs/src/reference/limitations.md` |
 | An error or warning users see, or an exit code | `docs/src/guide/troubleshooting.md`, `docs/src/reference/cli.md` |
 | User-visible behavior | The page in `docs/src/guide` for that task |
+| Anything users will notice in the next release | `CHANGELOG.md`, under Unreleased |
 | Formats, ref evaluation, push, fetch, compaction, chunking | The page in `docs/src/internals`, and `docs/SPEC_ISSUES.md` if it departs from the spec |
 | Test suites, build steps, releasing | `docs/src/contributing`, and this file |
 | Requirements, installing, release platforms | `docs/src/guide/installation.md`, `install.sh`, `.github/workflows/build.yml`, `README.md` |

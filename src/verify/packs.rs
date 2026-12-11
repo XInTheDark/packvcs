@@ -11,9 +11,9 @@ use crate::format::pvk::{ObjectRecord, decode_commit_parents, encode_recipes};
 use crate::ids::ObjectFormat;
 use crate::objects::links::commit_info;
 use crate::objects::pack_entry::{self, EntryKind};
-use crate::objects::resolver::Resolver;
+use crate::objects::resolver::{Resolver, within};
 use crate::repo::Repository;
-use crate::repo::objects::{decode_chunk, verify_object};
+use crate::repo::{chunks::decode_chunk, objects::verify_object};
 
 pub(super) fn check(repo: &Repository, stored: &Stored, report: &mut Report) {
     for (path, pack) in &stored.packs {
@@ -84,7 +84,7 @@ fn git_pack(file: &PackFile, format: ObjectFormat, report: &mut Report) -> Resul
             EntryKind::Delta { .. } => return corrupt("delta base is not an earlier entry"),
         };
         earlier.insert(record.data_offset);
-        let value = resolver.resolve(file.file.id()?, pack, record.data_offset, format)?;
+        let value = resolver.resolve(file.file.id()?, within(pack), record.data_offset, format)?;
         let (kind, data) = (value.0, &value.1);
         verify_object(record.oid, kind, data)?;
         let described = (record.storage, record.object_type, record.resolved_size);

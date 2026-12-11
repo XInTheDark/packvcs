@@ -2,10 +2,12 @@
 
 pub mod cache;
 pub mod catalog;
+pub mod chunks;
 mod index;
 mod init;
 mod load;
 pub mod objects;
+mod ranges;
 mod remote;
 mod sections;
 mod view;

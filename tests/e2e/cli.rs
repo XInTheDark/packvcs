@@ -249,3 +249,30 @@ fn doctor_resets_watermarks_after_a_rollback() {
     succeed(&alice, &["doctor", "origin", "--reset-watermarks"]);
     succeed(&alice, &["status", "origin"]);
 }
+
+#[test]
+fn clone_passes_options_to_git_and_checks_out_the_first_branch_pushed() {
+    let world = world();
+    let alice = world.direct("alice");
+    world.init(&alice, packvcs::repo::InitOptions::default());
+    alice.work.git(&["branch", "--move", "master"]);
+    alice.work.commit_file("f", b"1\n", "c1");
+    alice.work.commit_file("f", b"2\n", "c2");
+    ok(&alice, &["push", "origin", "master"]);
+    let shallow = world.directory("shallow").display().to_string();
+    succeed(
+        &alice,
+        &["clone", url(&alice), &shallow, "--", "--depth", "1"],
+    );
+    let copy = alice.work.at(world.directory("shallow"));
+    assert_eq!(copy.git(&["symbolic-ref", "HEAD"]), "refs/heads/master");
+    assert_eq!(copy.git(&["rev-list", "--count", "HEAD"]), "1");
+    let partial = world.directory("partial").display().to_string();
+    succeed(
+        &alice,
+        &["clone", url(&alice), &partial, "--", "--filter=blob:none"],
+    );
+    let file = std::fs::read(world.directory("partial").join("f"));
+    assert_eq!(file.expect("checked out"), b"2\n");
+    assert_healthy(&world);
+}

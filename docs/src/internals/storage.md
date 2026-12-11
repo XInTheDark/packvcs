@@ -82,7 +82,7 @@ A manifest holds:
 | Section table | 56 bytes per section | Id, flags, offset, length, and BLAKE3 of each |
 | Footer | 96 bytes | Table location and hash, file size, and a hash of the body |
 
-The manifest records each pack's size and the hash of its footer. For a pack over 64 MiB read through `rclone`, that is enough to fetch the footer, then the section table, then one section by byte range, and check each against the one before.
+The manifest records each pack's size and the hash of its footer. For a file over 64 MiB read through `rclone`, that is enough to fetch the end of the file, which holds the footer and the section table, then one section by byte range, and check each against the one before.
 
 | File | Sections |
 | :--- | :--- |
@@ -92,7 +92,7 @@ The manifest records each pack's size and the hash of its footer. For a pack ove
 | `cidx_*.pvx` | Pack table and chunk index |
 | `hdag_*.pvx` | Op graph and manifest graph |
 
-The git pack inside a `.pvk` is an ordinary version 2 packfile with no thin or `REF_DELTA` entries, so it can be handed to `git index-pack` as it is.
+The git pack inside a `.pvk` is an ordinary version 2 packfile with no thin or `REF_DELTA` entries, so it can be handed to `git index-pack` as it is. Its commits and trees come before its blobs, so that history can be read without them.
 
 Packs made by a push carry 16 random bytes in the header's reserved field. Without them, retrying a push could produce a file with the same name as an expired one that a compactor is about to delete.
 

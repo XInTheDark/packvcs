@@ -1,5 +1,6 @@
 //! Push: validate, send what the remote lacks, publish one op (SPEC §2.6).
 
+mod head;
 mod payload;
 mod select;
 mod submit;
@@ -9,10 +10,12 @@ use std::collections::BTreeMap;
 
 pub use submit::{Draft, submit};
 
+use self::payload::Payload;
 use self::validate::{Change, Planned, Validator};
-use crate::backend::DurabilityClass;
+use crate::backend::{DurabilityClass, parallel};
 use crate::error::{Error, Result};
 use crate::format::envelope::ContainerKind;
+use crate::format::writer::BuiltContainer;
 use crate::gitcli::Git;
 use crate::ids::{ContentId, Oid};
 use crate::meta::policy::MOUNT_MINIMUM_GRACE_SECONDS;
@@ -101,13 +104,26 @@ pub fn push(
     if atomic && plan.iter().any(|p| p.outcome.is_err()) {
         fail_siblings(&mut plan);
     }
-    let draft = collect(&plan, atomic);
+    let mut draft = collect(&plan, atomic);
     let nothing = draft.updates.is_empty() && draft.resolutions.is_empty();
     if options.dry_run || nothing {
         return Ok(report(repo, &view, plan, None));
     }
+    // Another first push may move HEAD at the same moment, which would reject
+    // an atomic push for it.
+    if !draft.atomic {
+        draft.head = head::first_branch(local, view.state(), &draft.updates)?;
+    }
+    let moved = draft.head.as_ref().map(|h| h.new_target.clone());
     let op = publish(repo, local, &view, shallow, draft)?;
-    Ok(report(repo, &view, plan, Some(op)))
+    if let Some(branch) = moved {
+        repo.env.note(format!(
+            "HEAD now points at {branch}, the first branch pushed"
+        ));
+    }
+    let report = report(repo, &view, plan, Some(op));
+    warn_if_overdue(repo, &view, report.live_ops);
+    Ok(report)
 }
 
 /// Returns whether the local history is cut short.
@@ -183,18 +199,28 @@ fn publish(
     if !tips.is_empty() {
         let selection = select::select(repo, local, view, &tips, shallow)?;
         let payload = payload::build(repo, local, view, &selection)?;
-        if let Some(built) = payload.chunk_pack {
-            draft
-                .chunk_packs
-                .push(repo.upload_container(ContainerKind::ChunkPack, built)?);
-        }
-        if let Some(built) = payload.pack {
-            draft
-                .packs
-                .push(repo.upload_container(ContainerKind::Pack, built)?);
-        }
+        upload(repo, payload, &mut draft)?;
     }
     submit(repo, view, draft)
+}
+
+/// Both containers must be there before the op; neither needs the other.
+fn upload(repo: &Repository, payload: Payload, draft: &mut Draft) -> Result<()> {
+    let size = |built: &Option<BuiltContainer>| built.as_ref().map_or(0, BuiltContainer::size);
+    let total = size(&payload.chunk_pack) + size(&payload.pack);
+    let put = |kind, built: Option<BuiltContainer>| {
+        built.map(|b| repo.put_container(kind, b)).transpose()
+    };
+    let (chunk_pack, pack) = repo.announcing_upload(total, || {
+        parallel::join(
+            repo.backend().parallelism(),
+            || put(ContainerKind::ChunkPack, payload.chunk_pack),
+            || put(ContainerKind::Pack, payload.pack),
+        )
+    })?;
+    draft.chunk_packs.extend(chunk_pack);
+    draft.packs.extend(pack);
+    Ok(())
 }
 
 fn report(
@@ -213,6 +239,32 @@ fn report(
         live_ops,
         op,
     }
+}
+
+/// Pushes pile up when no machine that may compact ever pushes itself, and
+/// every operation reads all of them.
+fn warn_if_overdue(repo: &Repository, view: &RepoView, live_ops: usize) {
+    let policy = &view.effective.policy.compaction;
+    let overdue = 2 * policy.auto_compact_op_threshold;
+    if overdue == 0 || (live_ops as u64) < overdue {
+        return;
+    }
+    let me = repo.env.client_id.as_str();
+    let how = if repo.backend().durability_class() != DurabilityClass::DirectConfirmed {
+        "run `packvcs compact` with its rclone:// address from a machine that has `rclone`".into()
+    } else if view.effective.policy.allows_compactor(me) {
+        return;
+    } else {
+        let others = policy.designated_compactors.join(", ");
+        format!(
+            "run `packvcs compact <repository>` on {others}, or move compaction here with \
+             `packvcs policy set <repository> --designated-compactors {me}` and then \
+             `packvcs compact <repository> --takeover`"
+        )
+    };
+    repo.env.warn(format!(
+        "{live_ops} pushes are waiting to be compacted, which slows every operation; {how}"
+    ));
 }
 
 /// Auto-compaction belongs to a designated compactor with confirmed uploads.

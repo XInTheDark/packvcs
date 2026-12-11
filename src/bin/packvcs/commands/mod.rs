@@ -16,7 +16,8 @@ pub fn run(env: &Env, command: Command) -> Result<()> {
         Command::Clone {
             repository,
             directory,
-        } => create::clone(&repository, directory),
+            git_options,
+        } => create::clone(&repository, directory, &git_options),
         Command::SetupRemote { name, repository } => create::setup_remote(&name, &repository),
         Command::Status { repository } => inspect::status(env, &repository),
         Command::Compact(arguments) => maintain::compact(env, &arguments),

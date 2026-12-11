@@ -15,7 +15,7 @@ A chunked blob doesn't appear in the git pack. Its `.pvk` holds a **recipe**: th
 
 On fetch the blob is put back together from its chunks and handed to `git index-pack`, which computes its object id, so a wrong reassembly can't pass as the original.
 
-New chunks are compared only against the compacted chunk index. Matching against chunks from waiting pushes would make one push depend on another that might still be quarantined.
+New chunks are compared against the compacted chunk index and the chunk packs of waiting pushes, so only chunks the repository doesn't hold are uploaded. [Leaning on waiting pushes](push-and-fetch.md#leaning-on-waiting-pushes) explains why that is safe.
 
 ## Parameters
 

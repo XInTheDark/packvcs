@@ -55,10 +55,15 @@ pub fn init(env: &Env, arguments: &Init) -> Result<()> {
     Ok(())
 }
 
+/// Runs git for the user: with their language, and free to fetch what a
+/// partial clone left behind.
 fn git(directory: &Path, args: &[&str]) -> Result<()> {
-    let status = plain_command()
+    let mut command = plain_command();
+    for variable in ["LC_ALL", "GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS"] {
+        command.env_remove(variable);
+    }
+    let status = command
         .current_dir(directory)
-        .env_remove("LC_ALL")
         .args(args)
         .status()
         .map_err(|e| Error::Io(format!("cannot run git: {e}")))?;
@@ -118,7 +123,24 @@ fn directory_name(repository: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-pub fn clone(repository: &str, directory: Option<PathBuf>) -> Result<()> {
+/// The options among `git clone`'s that also bound a later fetch.
+fn shallow_options(options: &[String]) -> Vec<&str> {
+    let bounds = ["--depth", "--shallow-since", "--shallow-exclude"];
+    let mut kept = Vec::new();
+    let mut rest = options.iter();
+    while let Some(option) = rest.next() {
+        let name = option.split('=').next().unwrap_or_default();
+        if bounds.contains(&name) {
+            kept.push(option.as_str());
+            if name == option {
+                kept.extend(rest.next().map(String::as_str));
+            }
+        }
+    }
+    kept
+}
+
+pub fn clone(repository: &str, directory: Option<PathBuf>, options: &[String]) -> Result<()> {
     let here = current_directory()?;
     let url = git_url(repository, &here)?;
     let directory = match directory {
@@ -128,8 +150,28 @@ pub fn clone(repository: &str, directory: Option<PathBuf>) -> Result<()> {
     let Some(target) = directory.to_str() else {
         return Err(Error::Usage("the directory name is not valid UTF-8".into()));
     };
-    git(&here, &["clone", "--", &url, target])?;
+    let mut arguments = vec!["clone"];
+    arguments.extend(options.iter().map(String::as_str));
+    arguments.extend(["--", &url, target]);
+    git(&here, &arguments)?;
     let cloned = here.join(&directory);
     add_conflict_refspec(&cloned, "origin")?;
-    git(&cloned, &["fetch", "--quiet", "origin"])
+    let mut arguments = vec!["fetch", "--quiet"];
+    arguments.extend(shallow_options(options));
+    arguments.push("origin");
+    git(&cloned, &arguments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shallow_clone_keeps_its_later_fetch_shallow() {
+        let options = ["--depth", "1", "-b", "dev", "--shallow-exclude=v1"].map(String::from);
+        assert_eq!(
+            shallow_options(&options),
+            ["--depth", "1", "--shallow-exclude=v1"]
+        );
+    }
 }

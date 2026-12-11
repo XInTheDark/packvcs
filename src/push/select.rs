@@ -1,6 +1,6 @@
 //! Choosing the objects to send and routing large blobs (SPEC §2.6.2, §3.4).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::cdc::route::{Route, by_rules};
 use crate::cdc::sample::is_text;
@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::format::object::ObjectType;
 use crate::gitcli::{AttributeSet, Git, Occurrence};
 use crate::ids::Oid;
-use crate::meta::{CdcConfig, UpdateKind};
+use crate::meta::CdcConfig;
 use crate::objects::links::commit_info;
 use crate::repo::RepoView;
 use crate::repo::Repository;
@@ -23,26 +23,14 @@ pub struct Selection {
     pub chunked: Vec<(Oid, u64)>,
 }
 
-/// Values the remote certainly keeps: refs and conflicts of the effective
-/// manifest that no live op deletes or rewrites.
+/// Every ref and conflict a reader resolves now, pushes not yet compacted
+/// included, so that none of them is sent twice (SPEC_ISSUES D1). Their data is
+/// compacted, or came with an op the new one descends from: leaning on it adds
+/// no way to fail.
 fn retained_tips(view: &RepoView) -> Vec<Oid> {
-    let mut disturbed = BTreeSet::new();
-    for live in &view.ops.live {
-        for update in &live.op.updates {
-            if matches!(
-                update.kind,
-                UpdateKind::Force | UpdateKind::Cas | UpdateKind::Delete
-            ) {
-                disturbed.insert(update.name.as_str());
-            }
-        }
-        disturbed.extend(live.op.conflict_resolutions.iter().map(|r| r.name.as_str()));
-    }
-    let refs = view.effective.refs.iter().map(|(n, o)| (n, *o));
-    let conflicts = view.effective.conflicts.iter().map(|(n, c)| (n, c.oid));
-    refs.chain(conflicts)
-        .filter(|(name, _)| !disturbed.contains(name.as_str()))
-        .map(|(_, oid)| oid)
+    let state = view.state();
+    let refs = state.refs.values().copied();
+    refs.chain(state.conflicts.values().map(|c| c.oid))
         .collect()
 }
 
@@ -81,6 +69,9 @@ pub(super) fn select(
         .collect();
     let routes = route_large(local, tips, &excluded, &large, &infos, config)?;
     let mut selection = Selection::default();
+    let mut listed = listed;
+    // Stable, so each kind stays newest first, as `rev-list` gave it.
+    listed.sort_by_key(|(oid, _)| infos[oid].object_type.pack_rank());
     for (oid, hint) in listed {
         let size = infos[&oid].size;
         if routes.get(&oid) == Some(&Route::Chunked) {

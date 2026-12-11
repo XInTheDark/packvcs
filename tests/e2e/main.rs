@@ -4,6 +4,7 @@
 mod basics;
 mod cli;
 mod git_options;
+mod shallow;
 mod support;
 
 /// The fault matrix again, with real `git` doing the pushing and fetching.

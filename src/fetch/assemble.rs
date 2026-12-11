@@ -1,6 +1,8 @@
-//! Writing one pack stream out of several packs, quarantined objects and
-//! chunked blobs, with every object appearing once (SPEC §2.7).
+//! Writing one pack stream out of whole packs and single objects, with every
+//! object appearing once (SPEC §2.7). A delta whose base git already has stays
+//! a delta, naming it by id; `index-pack --fix-thin` completes the pack.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -14,10 +16,12 @@ use crate::format::envelope::section;
 use crate::format::object::{ObjectType, Storage};
 use crate::format::pvk::ObjectRecord;
 use crate::format::reader::Container;
+use crate::gitcli::BatchReader;
 use crate::ids::Oid;
-use crate::objects::pack_entry::{self, EntryKind, OFS_DELTA};
-use crate::repo::catalog::{ChunkCatalog, Found};
-use crate::repo::objects::{RemoteObjects, reassemble};
+use crate::objects::pack_entry::{self, EntryKind, OFS_DELTA, REF_DELTA};
+use crate::repo::catalog::Found;
+use crate::repo::chunks::Chunks;
+use crate::repo::objects::RemoteObjects;
 use crate::repo::{RepoView, Repository};
 
 const PACK_HEADER_LEN: u64 = 12;
@@ -32,10 +36,11 @@ struct Source {
 pub(super) struct Assembly<'a> {
     repo: &'a Repository,
     objects: &'a RemoteObjects<'a>,
-    chunks: ChunkCatalog,
+    chunks: &'a Chunks<'a>,
+    presence: &'a RefCell<BatchReader>,
     sources: Vec<Source>,
-    extras: Vec<Found<ObjectRecord>>,
-    blobs: Vec<Found<ObjectRecord>>,
+    /// Grouped by pack and in file order, so that bases come before deltas.
+    singles: Vec<Found<ObjectRecord>>,
 }
 
 impl<'a> Assembly<'a> {
@@ -43,9 +48,12 @@ impl<'a> Assembly<'a> {
         repo: &'a Repository,
         view: &'a RepoView,
         objects: &'a RemoteObjects<'a>,
+        chunks: &'a Chunks<'a>,
+        presence: &'a RefCell<BatchReader>,
         plan: Plan,
     ) -> Result<Self> {
         let listing = Some(view.listing.as_ref());
+        repo.download_all(&plan.packs, listing)?;
         let mut seen = HashSet::new();
         let mut sources = Vec::with_capacity(plan.packs.len());
         for pack in &plan.packs {
@@ -64,20 +72,22 @@ impl<'a> Assembly<'a> {
                     .collect(),
             });
         }
-        let mut fresh = |list: Vec<Found<ObjectRecord>>| -> Vec<Found<ObjectRecord>> {
-            list.into_iter()
-                .filter(|f| seen.insert(f.record.oid))
-                .collect()
-        };
-        let extras = fresh(plan.extras);
-        let blobs = fresh(plan.blobs);
+        let mut singles: Vec<_> = plan
+            .objects
+            .into_iter()
+            .filter(|f| seen.insert(f.record.oid))
+            .collect();
+        singles.sort_by(|a, b| {
+            let key = |f: &Found<ObjectRecord>| f.record.data_offset;
+            a.pack.path.cmp(&b.pack.path).then(key(a).cmp(&key(b)))
+        });
         Ok(Assembly {
             repo,
             objects,
-            chunks: view.chunk_catalog(),
+            chunks,
+            presence,
             sources,
-            extras,
-            blobs,
+            singles,
         })
     }
 
@@ -87,7 +97,12 @@ impl<'a> Assembly<'a> {
             .iter()
             .map(|s| s.entries.iter().filter(|(_, write)| *write).count())
             .sum();
-        packed + self.extras.len() + self.blobs.len()
+        packed + self.singles.len()
+    }
+
+    /// Whether the stream may leave delta bases out.
+    pub fn thin(&self) -> bool {
+        !self.singles.is_empty()
     }
 
     /// A lone pack with nothing to add or drop can be piped as it is.
@@ -95,9 +110,7 @@ impl<'a> Assembly<'a> {
         let [only] = &self.sources[..] else {
             return None;
         };
-        let whole = self.extras.is_empty()
-            && self.blobs.is_empty()
-            && only.entries.iter().all(|(_, write)| *write);
+        let whole = self.singles.is_empty() && only.entries.iter().all(|(_, write)| *write);
         whole.then_some(only)
     }
 
@@ -116,13 +129,86 @@ impl<'a> Assembly<'a> {
         for source in &self.sources {
             copy_entries(&mut out, source, &mut written, self.repo)?;
         }
-        for found in &self.extras {
-            self.write_whole(&mut out, found)?;
-        }
-        for found in &self.blobs {
-            self.write_blob(&mut out, found)?;
-        }
+        self.write_singles(&mut out, &mut written)?;
         out.finish()
+    }
+
+    /// Asks for everything the single objects need before reading any of it.
+    fn prefetch(&self) -> Result<()> {
+        let mut recipes = Vec::new();
+        for group in self.singles.chunk_by(|a, b| a.pack.path == b.pack.path) {
+            let entries: Vec<_> = group
+                .iter()
+                .filter(|f| f.record.storage != Storage::CdcRecipe)
+                .map(|f| (f.record.data_offset, f.record.compressed_size))
+                .collect();
+            if !entries.is_empty() {
+                let pack = self.objects.entries(&group[0].pack)?;
+                pack.prefetch(self.repo, entries)?;
+            }
+            for found in group {
+                if found.record.storage == Storage::CdcRecipe {
+                    recipes.push(self.objects.recipe(found)?);
+                }
+            }
+        }
+        self.chunks.prefetch(&recipes)
+    }
+
+    fn write_singles(
+        &self,
+        out: &mut PackStream<'_>,
+        written: &mut HashMap<Oid, u64>,
+    ) -> Result<()> {
+        self.prefetch()?;
+        for found in &self.singles {
+            let at = out.position;
+            if found.record.storage == Storage::CdcRecipe {
+                self.write_blob(out, found)?;
+            } else {
+                self.write_entry(out, found, written)?;
+            }
+            written.insert(found.record.oid, at);
+        }
+        Ok(())
+    }
+
+    /// Copies one entry. A delta stays one if its base is already in the stream
+    /// or in the repository, and is written out in full otherwise.
+    fn write_entry(
+        &self,
+        out: &mut PackStream<'_>,
+        found: &Found<ObjectRecord>,
+        written: &HashMap<Oid, u64>,
+    ) -> Result<()> {
+        let pack = self.objects.entries(&found.pack)?;
+        let offset = found.record.data_offset;
+        let bytes = pack.entry(self.repo, offset)?;
+        let entry = pack_entry::parse_entry(&bytes, offset, self.repo.format())?;
+        let EntryKind::Delta { base_offset } = entry.kind else {
+            out.write_all(&bytes)?;
+            return Ok(());
+        };
+        let base = pack.oid_at(base_offset)?;
+        let header = match written.get(&base) {
+            Some(&earlier) => {
+                let mut header = pack_entry::encode_header(OFS_DELTA, entry.data_size);
+                header.extend(pack_entry::encode_distance(out.position - earlier));
+                header
+            }
+            None if self.presence.borrow_mut().info(base)?.is_some() => {
+                let mut header = pack_entry::encode_header(REF_DELTA, entry.data_size);
+                header.extend_from_slice(base.as_bytes());
+                header
+            }
+            None => return self.write_whole(out, found),
+        };
+        out.write_all(&header)?;
+        let Some(data) = bytes.get(entry.header_len as usize..) else {
+            return corrupt(format!("entry of {} is truncated", found.record.oid));
+        };
+        out.write_all(data)?;
+        Ok(())
     }
 
     fn write_whole(&self, out: &mut PackStream<'_>, found: &Found<ObjectRecord>) -> Result<()> {
@@ -141,7 +227,7 @@ impl<'a> Assembly<'a> {
             recipe.resolved_size,
         ))?;
         let mut encoder = ZlibEncoder::new(out, Compression::fast());
-        reassemble(self.repo, &self.chunks, &recipe, &mut encoder)?;
+        self.chunks.reassemble(&recipe, &mut encoder)?;
         encoder.finish()?;
         Ok(())
     }

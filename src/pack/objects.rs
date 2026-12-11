@@ -14,10 +14,11 @@ use crate::format::pvk::{
 };
 use crate::format::writer::{BuiltContainer, ContainerWriter};
 use crate::gitcli::index_pack_file;
-use crate::ids::{ObjectFormat, Oid};
+use crate::ids::{ContentId, ObjectFormat, Oid};
 use crate::objects::delta::delta_sizes;
 use crate::objects::links::commit_info;
 use crate::objects::pack_entry::{self, EntryKind};
+use crate::objects::resolver::{Resolver, within};
 
 /// A Git pack of no objects.
 pub fn empty_git_pack(format: ObjectFormat) -> Result<Vec<u8>> {
@@ -111,6 +112,10 @@ fn describe_pack(
     let mut types: HashMap<u64, ObjectType> = HashMap::new();
     let mut records = Vec::with_capacity(entries.len());
     let mut commits = Vec::new();
+    // Commits may be deltas of one another, so bases are worth keeping.
+    let resolver = Resolver::default();
+    // Never read back: it only keys this pack in the resolver.
+    let this = ContentId::of(path.as_os_str().as_encoded_bytes());
     for (at, &(offset, oid)) in entries.iter().enumerate() {
         let next = entries.get(at + 1).map_or(end, |e| e.0);
         let entry = pack_entry::parse(pack, offset, format)?;
@@ -136,20 +141,15 @@ fn describe_pack(
             compressed_size: next.saturating_sub(offset),
         });
         if object_type == ObjectType::Commit {
-            commits.push(describe_commit(pack, offset, oid, format)?);
+            let data = resolver.resolve(this, within(pack), offset, format)?;
+            commits.push(describe_commit(&data.1, oid, format)?);
         }
     }
     Ok((records, commits))
 }
 
-fn describe_commit(
-    pack: &[u8],
-    offset: u64,
-    oid: Oid,
-    format: ObjectFormat,
-) -> Result<CommitParents> {
-    let (_, data) = pack_entry::resolve(pack, offset, format)?;
-    let info = commit_info(&data, format)?;
+fn describe_commit(data: &[u8], oid: Oid, format: ObjectFormat) -> Result<CommitParents> {
+    let info = commit_info(data, format)?;
     Ok(CommitParents {
         oid,
         committer_time: info.committer_time,

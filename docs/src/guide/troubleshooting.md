@@ -30,13 +30,22 @@ The usual git rejection. Fetch, merge or rebase, and push again.
 **`FUSE push blocked: remote orphan_grace_seconds < 7d`**
 You are pushing through a mounted directory to a repository with short grace periods. See [Mounted and synced directories](storage.md#mounted-and-synced-directories).
 
-**`does not support shallow or partial fetches`**
-Remove `--depth` or `--filter`. If you ran `git fetch --filter` in an existing repository, git has already saved the filter in your config. The error prints the `git config --unset` commands that remove it.
+**`unsupported filter ...; packvcs supports blob:none, blob:limit=<size> and tree:0`**
+Use one of those filters, or none. If you ran `git fetch --filter` in an existing repository, git has already saved the filter in your config. The error prints the `git config --unset` commands that remove it.
+
+**`shallow update not allowed: the remote lacks history this clone cut off`**
+You are pushing from a shallow clone to a repository that doesn't have the history below the cut, such as a new one. Run `git fetch --unshallow` against the repository you cloned from, then push again.
+
+**`no commits are recent enough or outside what was excluded`**
+`--shallow-since` or `--shallow-exclude` left nothing to fetch. Use an earlier date, or exclude something older.
 
 **A push succeeded, but the branch didn't move**
 Someone pushed the same ref at the same moment. Your commit is in a [conflict ref](conflicts.md).
 
 ## Warnings
+
+**`... pushes are waiting to be compacted, which slows every operation; ...`**
+Nothing is wrong yet, but no machine that may compact has done so for a while. The rest of the warning says what to run, either on one of the compactors or to hand the job to this machine. See [Who may compact](maintenance.md#who-may-compact).
 
 **`manifest ... is waiting for files that have not arrived`** or **`push ... is waiting for files that have not arrived`**
 Some files aren't visible on the remote yet. This is normal while a mounted client is still uploading, or while Drive's listing catches up. packvcs ignores that item and carries on, and it appears once the files do.

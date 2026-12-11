@@ -16,6 +16,8 @@ The live ops are applied to the manifest. An op whose objects no longer exist an
 
 packvcs then walks everything reachable from the refs and conflicts, across all packs, including quarantined ones. It repacks geometrically: packs are sorted by size, and the small ones are rolled together until each remaining pack is at least twice the size of everything below it. That keeps the number of packs logarithmic without rewriting big packs on every run. A pack is also rewritten when more than 30% of it is dead, and packs over 512 MiB are otherwise left alone. Chunk packs follow the same rule on their own schedule, with a 256 MiB limit.
 
+A new object pack holds commits first, then tags, trees, and blobs, with newer data first within each. Walking history then reads one stretch of the pack, which keeps ranged reads small.
+
 Within the rewritten packs:
 
 - **Reachable objects** go into a new pack. If a quarantined object has become reachable again, it is brought back.

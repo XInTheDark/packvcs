@@ -13,9 +13,9 @@ use crate::format::pvc::ChunkRecord;
 use crate::format::pvk::{CdcRecipe, ObjectRecord};
 use crate::ids::{ContentId, Oid};
 use crate::meta::FileRef;
-use crate::objects::resolver::Resolver;
+use crate::objects::resolver::{Resolver, within};
 use crate::objects::walk::{ObjectProvider, walk};
-use crate::repo::objects::decode_chunk;
+use crate::repo::chunks::decode_chunk;
 use crate::repo::{RepoView, Repository};
 
 /// The objects and chunks held by a chosen set of files.
@@ -86,7 +86,7 @@ impl ObjectProvider for Holdings<'_> {
         let data = pack.container.slice(section::GIT_PACK)?;
         let value = self.resolver.resolve(
             pack.file.id()?,
-            data,
+            within(data),
             record.data_offset,
             self.repo.format(),
         )?;
