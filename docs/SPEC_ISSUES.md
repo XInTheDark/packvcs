@@ -99,7 +99,8 @@ judges files. Mounted directories cannot see the second folder; see the README l
 
 ## D. Departures made after implementation
 
-Made to cut what pushes and fetches move, and to support shallow and partial clones.
+Made to cut what pushes and fetches move, to support shallow and partial clones, and to let
+mounted folders be compacted.
 
 | ID | Section | The spec says | packvcs instead |
 | :-- | :-- | :-- | :-- |
@@ -110,3 +111,4 @@ Made to cut what pushes and fetches move, and to support shallow and partial clo
 | D5 | §4.1, §4.2, T9(d) | `--depth` and `--filter` abort the fetch. | Shallow clones, with all of git's options for them, and partial clones with the `blob:none`, `blob:limit` and `tree:0` filters are supported. The helper writes `$GIT_DIR/shallow` itself, which git leaves to remote helpers. Other filters still abort. |
 | D6 | §4.2 | `HEAD` is where `init` or `set-head` put it. | A first push whose branches don't include it moves it to one of them, except under `--atomic`, so that clones check something out. |
 | D7 | §2.7 | Files are downloaded one at a time. | Through `rclone`, up to 4 independent files are transferred at once, including the 2 uploads of a push. |
+| D8 | §1.2, §2.3.3 | A directory address is a mounted directory, where `compact` and `gc` are rejected. A mount that lags behind direct access needs `PACKVCS_VFS_RC_URL`. | The `packvcs` command applies git's `url.<base>.insteadOf` settings to directory addresses, as git itself does, so a folder in an `rclone mount` can stand for its remote and be compacted over `rclone`. Compaction through the mount's own files is still refused. `init` of a folder keeps the mounted-client grace periods. Refreshing the mount is not enough on macOS `nfsmount`, where the system's own listing cache outlasted it by minutes, because Drive does not change a folder's time when a file is added. |

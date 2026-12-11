@@ -10,7 +10,7 @@ use packvcs::repo::{InitOptions, init as create_repository};
 use packvcs::{Error, Result};
 
 use crate::cli::{Chunking, Init};
-use crate::target::{current_directory, remote_url};
+use crate::target::{address, current_directory, remote_url};
 
 const CONFLICT_REFSPEC: &str = "+refs/packvcs/conflicts/*:refs/packvcs/conflicts/*";
 
@@ -30,17 +30,22 @@ fn chunking(arguments: &Chunking) -> Result<CdcConfig> {
 }
 
 pub fn init(env: &Env, arguments: &Init) -> Result<()> {
+    // Others may write to a folder through a mount, even if git's settings send
+    // this machine to the remote behind it.
+    let folder = matches!(
+        RemoteAddress::parse(&arguments.repository)?,
+        RemoteAddress::Mount(_)
+    );
     let options = InitOptions {
         object_format: arguments.object_format.parse()?,
         initial_branch: arguments.initial_branch.clone(),
         compactors: arguments.designated_compactors.clone(),
-        mixed_clients: arguments.mixed_clients,
+        mixed_clients: arguments.mixed_clients || folder,
         grace_seconds: arguments.grace,
         cdc: chunking(&arguments.chunking)?,
         unsafe_grace: arguments.force_unsafe_grace,
     };
-    let address = RemoteAddress::parse(&arguments.repository)?;
-    let connector = address.connector()?;
+    let connector = address(&current_directory()?, &arguments.repository)?.connector()?;
     let done = create_repository(env, connector.connect(env)?, &options)?;
     let uuid = done.repository.config.repo_uuid;
     if done.created {

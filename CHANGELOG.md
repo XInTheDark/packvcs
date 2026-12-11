@@ -12,6 +12,7 @@ Existing repositories need no changes: the on-disk format is the same.
 - Progress for large uploads and downloads.
 - A warning that says what to run when pushes pile up and nothing compacts them.
 - `--help` describes every command and argument.
+- A folder in an `rclone mount` can be compacted. Tell git once which remote is behind it, with `url.<base>.insteadOf`, and `packvcs compact`, `gc` and `dedupe` take the folder's path and work over `rclone`.
 
 ### Fixed
 
@@ -23,6 +24,7 @@ Existing repositories need no changes: the on-disk format is the same.
 
 - Through `rclone`, up to 4 files are transferred at once.
 - A fetch that needs only part of a file over 64 MiB can read just that part. New packs keep commits and trees ahead of file contents, so history can be read without them.
+- Every `packvcs` command applies git's `url.<base>.insteadOf` settings to a directory address, as git already did for pushes and fetches.
 
 ## 0.1.0 - 2026-12-05
 

@@ -62,7 +62,7 @@ Another packvcs process on this machine was busy. Run `packvcs dedupe` once it i
 Only the machines named in the policy may compact. See [Who may compact](maintenance.md#who-may-compact).
 
 **`compact needs direct rclone access`**
-`compact` and `gc` don't run on a mounted directory. Use the repository's `rclone://` address.
+`compact` and `gc` don't run on a mounted directory. Use the repository's `rclone://` address, or, for an `rclone mount`, [tell git which remote is behind it](storage.md#an-rclone-mount) and keep using the path.
 
 **`holds more than one folder named ...`**
 Google Drive ended up with a doubled folder. Run `packvcs dedupe` with an `rclone://` address.
@@ -73,7 +73,7 @@ Compaction stops when this machine's clock is more than 5 minutes out, because d
 ## Remote state looks old or missing
 
 **`transient: ... seen earlier is missing or incomplete in the listing`**
-This machine has seen a newer state of the repository than the remote now shows. Usually the listing is lagging, so try again in a little while. If the repository really was rolled back on purpose, run:
+This machine has seen a newer state of the repository than the remote now shows. Usually the listing is lagging, so try again in a little while. With an `rclone mount`, this happens after something on the same machine reaches the repository over `rclone`, such as a compaction, and the mount hasn't caught up. [Telling git which remote is behind the mount](storage.md#an-rclone-mount) avoids it. If the repository really was rolled back on purpose, run:
 
 ```bash
 packvcs doctor origin --reset-watermarks

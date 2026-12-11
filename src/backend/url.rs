@@ -9,7 +9,7 @@
 //!
 //! Git users write them after `packvcs::`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::Connector;
 use super::mount::MountConnector;
@@ -54,13 +54,12 @@ impl RemoteAddress {
         Ok(RemoteAddress::Mount(PathBuf::from(url)))
     }
 
-    /// Rewrites relative directory paths against `base`, so a stored remote URL
-    /// keeps working from any directory.
+    /// Spells a directory address as one absolute path, so a stored remote URL
+    /// keeps working from any directory and matches git's
+    /// `url.<base>.insteadOf` settings. Other addresses are unchanged.
     pub fn absolutize(url: &str, base: &Path) -> Result<String> {
         match RemoteAddress::parse(url)? {
-            RemoteAddress::Mount(path) if path.is_relative() => {
-                Ok(base.join(path).display().to_string())
-            }
+            RemoteAddress::Mount(path) => Ok(plain_path(&base.join(path)).display().to_string()),
             _ => Ok(url.strip_prefix("packvcs::").unwrap_or(url).to_string()),
         }
     }
@@ -75,6 +74,23 @@ impl RemoteAddress {
             RemoteAddress::Sim(rest) => Box::new(crate::testing::sim::SimConnector::parse(rest)?),
         })
     }
+}
+
+/// `path` without the `.` and `..` that settings and remote paths would take
+/// literally. A `..` after a symlink stays, since it leads somewhere else.
+fn plain_path(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        let in_directory = matches!(plain.components().next_back(), Some(Component::Normal(_)));
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if in_directory && !plain.is_symlink() => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
 }
 
 fn non_empty(value: &str, url: &str) -> Result<String> {
@@ -154,13 +170,19 @@ mod tests {
     #[test]
     fn relative_directories_are_made_absolute() {
         let base = Path::new("/work");
-        assert_eq!(
-            RemoteAddress::absolutize("repo", base).unwrap(),
-            "/work/repo"
-        );
-        assert_eq!(
-            RemoteAddress::absolutize("packvcs::rclone://d:x", base).unwrap(),
-            "rclone://d:x"
-        );
+        let spelled = |url| RemoteAddress::absolutize(url, base).unwrap();
+        assert_eq!(spelled("repo"), "/work/repo");
+        assert_eq!(spelled("./a/../repo/"), "/work/repo");
+        assert_eq!(spelled("packvcs::/mnt/./drive"), "/mnt/drive");
+        assert_eq!(spelled("packvcs::rclone://d:x/./y"), "rclone://d:x/./y");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_of_a_symlink_is_left_to_the_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/", dir.path().join("link")).unwrap();
+        let spelled = RemoteAddress::absolutize("link/../repo", dir.path()).unwrap();
+        assert!(spelled.ends_with("link/../repo"), "{spelled}");
     }
 }

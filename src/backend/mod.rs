@@ -225,7 +225,10 @@ pub fn require_direct(backend: &dyn Backend, operation: &str) -> Result<()> {
     if backend.durability_class() != DurabilityClass::DirectConfirmed {
         return Err(Error::Usage(format!(
             "`{operation}` needs direct rclone access (rclone://); it cannot run on a mounted \
-             directory, where deletes can overtake queued uploads"
+             directory, where deletes can overtake queued uploads. For a folder inside an \
+             `rclone mount`, tell git which remote is behind the mount, then run this again:\n  \
+             git config --global url.\"packvcs::rclone://<remote>:<path>/\".insteadOf \
+             \"packvcs::<mounted folder>/\""
         )));
     }
     Ok(())

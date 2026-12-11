@@ -4,7 +4,7 @@ Compaction is the only thing that deletes files, so most of its rules exist to m
 
 ## Before it starts
 
-1. The transport must confirm uploads, so a mounted directory is refused.
+1. The transport must confirm uploads, so a mounted directory is refused. A folder address that git's `url.<base>.insteadOf` settings turn into `rclone://` is compacted over `rclone`, without touching the folder.
 2. The installation must be a designated compactor, or use `--takeover` or `--force`.
 3. Duplicate folders and files on Drive are merged with `rclone dedupe`. This takes an exclusive local lock that every packvcs session holds shared, and is skipped if the others don't let go within 5 seconds.
 4. It takes a lease: write a lease file, wait 2 to 3 s, and back off if another one has appeared. The lease lasts 15 minutes and is renewed while the work runs. If it lapses, for instance because the machine slept, nothing is committed.

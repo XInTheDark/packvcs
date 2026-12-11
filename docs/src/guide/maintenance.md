@@ -13,7 +13,7 @@ wrote manifest 73de8f7f27aa6880
 folded 4 pushes
 ```
 
-It needs an `rclone://` or `rclone-rc://` address. `--full` rewrites every pack instead of only the ones that need it.
+It needs an `rclone://` or `rclone-rc://` address. A folder in an `rclone mount` works too, once [git knows the remote behind it](storage.md#an-rclone-mount). `--full` rewrites every pack instead of only the ones that need it.
 
 A push from the compacting machine over `rclone` also compacts on its own once 16 pushes are waiting. You can change that number, or set it to 0 to turn it off:
 

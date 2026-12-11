@@ -73,7 +73,7 @@ Prints refs, conflicts, waiting pushes, file sizes, compactors, and any active c
 packvcs compact <repository> [--full] [--takeover] [--force]
 ```
 
-[Compacts](../guide/maintenance.md#compaction) the repository. Needs `rclone://` or `rclone-rc://`.
+[Compacts](../guide/maintenance.md#compaction) the repository. Needs `rclone://` or `rclone-rc://`, or a folder that [git's settings send to one](../guide/storage.md#an-rclone-mount).
 
 | Option | Meaning |
 | :--- | :--- |
@@ -95,7 +95,7 @@ Deletes expired files without repacking. The options and requirements are the sa
 packvcs dedupe <repository>
 ```
 
-Merges doubled folders and removes duplicate files, which Google Drive allows. Needs an `rclone://` address. It exits with code 6 if other packvcs sessions on this machine stay busy.
+Merges doubled folders and removes duplicate files, which Google Drive allows. Needs an `rclone://` address, or a folder that git's settings send to one. It exits with code 6 if other packvcs sessions on this machine stay busy.
 
 ## packvcs set-head
 

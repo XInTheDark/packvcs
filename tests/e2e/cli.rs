@@ -118,6 +118,35 @@ fn mounted_clients_may_not_compact() {
 }
 
 #[test]
+fn a_folder_that_git_rewrites_is_compacted_through_the_remote_behind_it() {
+    let world = world();
+    let alice = world.direct("alice");
+    let work = alice.work.root.canonicalize().expect("work directory");
+    let folder = work.join("store").display().to_string();
+    let written = format!("packvcs::{folder}");
+    let refused = fail(&alice, &["compact", &folder], 2);
+    assert!(refused.contains("insteadOf"), "{refused}");
+
+    let key = format!("url.{}.insteadOf", url(&alice));
+    alice.work.git(&["config", &key, &written]);
+    succeed(&alice, &["init", &folder]);
+    alice.work.git(&["remote", "set-url", "origin", &written]);
+    alice.work.commit_file("f", b"1\n", "c1");
+    ok(&alice, &["push", "origin", "main"]);
+    // However the folder is spelled, it stands for the same remote.
+    let compacted = succeed(&alice, &["compact", "./sub/../store"]);
+    assert!(compacted.contains("folded 1 pushes"), "{compacted}");
+    succeed(&alice, &["gc", &folder]);
+    // Mounted clients may still write here, so the grace periods stay long.
+    let policy = succeed(&alice, &["policy", "show", &folder]);
+    assert!(
+        policy.contains("\"orphan_grace_seconds\": 1209600"),
+        "{policy}"
+    );
+    assert_healthy(&world);
+}
+
+#[test]
 fn head_and_policy_changes_reach_clones() {
     let world = world();
     let alice = created(&world);
