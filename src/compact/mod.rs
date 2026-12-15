@@ -86,6 +86,9 @@ pub fn run(repo: &Repository, task: Task, options: &Options) -> Result<Report> {
     let released = lease.release();
     let report = outcome?;
     released?;
+    if task == Task::Compact {
+        crate::helper::background::clear_failure_log(&repo.env.dirs.state, repo.config.repo_uuid);
+    }
     Ok(report)
 }
 

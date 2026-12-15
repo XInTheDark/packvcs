@@ -31,7 +31,7 @@ See the current values with `packvcs policy show <repository>`, and change them 
 
 | Field | Default | `policy set` option |
 | :--- | :--- | :--- |
-| `compaction.designated_compactors` | The installation that ran `init` | `--designated-compactors` |
+| `compaction.designated_compactors` | `["*"]` (any installation with direct access) | `--designated-compactors` |
 | `compaction.auto_compact_op_threshold` | `16` | `--auto-compact-threshold` |
 | `compaction.lease_ttl_seconds` | `900` | `--lease-ttl` |
 | `gc.orphan_grace_seconds` | 72 h, or 14 days for mixed clients | `--orphan-grace` |

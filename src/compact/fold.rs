@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::chunk_packs::{ChunkResult, referenced_chunks, repack};
+use super::chunk_packs::{ChunkResult, referenced_chunks, repack, repack_incremental};
 use super::collect::collect;
 use super::expiry::{drop_expired, live_set, mark_orphans};
 use super::index_layers::{chunk_layers, history_layers, object_layers};
 use super::lease::LeaseKeeper;
-use super::plan_objects::{ObjectPlan, plan};
+use super::plan_objects::{ObjectPlan, plan, plan_incremental};
 use super::reach::{Reached, Walker};
 use super::successor::{
     commit, new_edges, replace_layers, successor, sweep, sweep_leases, tombstone,
@@ -17,7 +17,8 @@ use super::{Options, Report};
 use crate::error::{Result, corrupt};
 use crate::ids::{ContentId, Oid};
 use crate::meta::layout::op_path;
-use crate::meta::{FileRef, Manifest, QuarantineEntry, QuarantinedOp, TombstoneKind};
+use crate::meta::{FileRef, Manifest, QuarantineEntry, QuarantinedOp, TombstoneKind, UpdateKind};
+use crate::repo::catalog::{ObjectCatalog, Sources};
 use crate::repo::objects::RemoteObjects;
 use crate::repo::{RepoView, Repository};
 use crate::state::eval::{self, LiveOp, RefState, Resolution};
@@ -29,6 +30,10 @@ struct Folding {
     lost: BTreeSet<ContentId>,
     resolution: Resolution,
     reached: Reached,
+    /// True when no ref or conflict went backwards, so untouched packs need
+    /// neither walking nor dead-object pruning.
+    incremental: bool,
+    used_quarantine: bool,
 }
 
 fn roots(state: &RefState) -> impl Iterator<Item = Oid> + '_ {
@@ -49,7 +54,62 @@ fn base_state(view: &RepoView) -> RefState {
     }
 }
 
-fn decide(walker: &Walker<'_>, view: &RepoView) -> Result<Folding> {
+fn unlisted_quarantined(view: &RepoView) -> BTreeSet<ContentId> {
+    let listed: BTreeSet<ContentId> = view
+        .effective
+        .quarantined_ops
+        .iter()
+        .map(|q| q.op_id)
+        .collect();
+    view.ops.quarantined.difference(&listed).copied().collect()
+}
+
+/// Checks whether every ref and conflict of the effective manifest is still
+/// reachable from the resolved state without walking untouched packs.
+fn can_fold_incrementally(
+    walker: &Walker<'_>,
+    view: &RepoView,
+    active: &ObjectCatalog,
+    options: &Options,
+) -> Result<bool> {
+    if options.full || view.manifests.tips.len() != 1 {
+        return Ok(false);
+    }
+    if view.state().policy.repack.dead_ratio_permille
+        < view.effective.policy.repack.dead_ratio_permille
+    {
+        return Ok(false);
+    }
+    for live in &view.ops.live {
+        if !live.op.conflict_resolutions.is_empty() {
+            return Ok(false);
+        }
+        let monotonic = live.op.updates.iter().all(|u| {
+            u.new_oid.is_some() && matches!(u.kind, UpdateKind::FastForward | UpdateKind::Create)
+        });
+        if !monotonic {
+            return Ok(false);
+        }
+    }
+    let resolved = &view.resolution.state;
+    for (name, old) in &view.effective.conflicts {
+        if resolved.conflicts.get(name) != Some(old) {
+            return Ok(false);
+        }
+    }
+    for (name, &old_oid) in &view.effective.refs {
+        let Some(&new_oid) = resolved.refs.get(name) else {
+            return Ok(false);
+        };
+        if !walker.advances_within_new(active, old_oid, new_oid)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn decide_full(repo: &Repository, walker: &Walker<'_>, view: &RepoView) -> Result<Folding> {
+    download_active_packs(repo, view)?;
     let base = base_state(view);
     // Usually nothing is lost, and then one walk of the resolved state covers
     // nearly all that the checks of the manifest and the ops have to see.
@@ -73,19 +133,42 @@ fn decide(walker: &Walker<'_>, view: &RepoView) -> Result<Folding> {
     if !outcome.complete {
         return corrupt("resolved refs reach missing objects");
     }
-    let listed: BTreeSet<ContentId> = view
-        .effective
-        .quarantined_ops
-        .iter()
-        .map(|q| q.op_id)
-        .collect();
-    lost.extend(view.ops.quarantined.difference(&listed));
+    lost.extend(unlisted_quarantined(view));
     Ok(Folding {
         ops,
         lost,
         resolution,
         reached: outcome.reached,
+        incremental: false,
+        used_quarantine: outcome.used_quarantine,
     })
+}
+
+fn decide(
+    repo: &Repository,
+    walker: &Walker<'_>,
+    view: &RepoView,
+    options: &Options,
+) -> Result<Folding> {
+    let active = ObjectCatalog::new(Sources::active_objects(
+        &view.effective.pack_index_layers,
+        &view.effective.active_packs,
+        view.listing.clone(),
+    ));
+    if can_fold_incrementally(walker, view, &active, options)? {
+        let checked = walker.check_ops_incremental(&view.ops.live, &active)?;
+        if checked.bad.is_empty() {
+            return Ok(Folding {
+                ops: checked.good,
+                lost: unlisted_quarantined(view),
+                resolution: view.resolution.clone(),
+                reached: checked.reached,
+                incremental: true,
+                used_quarantine: checked.used_quarantine,
+            });
+        }
+    }
+    decide_full(repo, walker, view)
 }
 
 struct Repacked {
@@ -100,19 +183,44 @@ fn rewrite(
     folding: &Folding,
     full: bool,
 ) -> Result<Repacked> {
-    let objects = plan(walker, view, &folding.ops, &folding.reached, full)?;
+    let objects = if folding.incremental {
+        plan_incremental(
+            walker,
+            view,
+            &folding.ops,
+            &folding.reached,
+            folding.used_quarantine,
+        )?
+    } else {
+        plan(walker, view, &folding.ops, &folding.reached, full)?
+    };
     let policy = &folding.resolution.state.policy.repack;
     let written = ObjectWriter {
         walker,
         sources: &objects.sources,
         reached: &folding.reached,
+        hint_sources: if folding.incremental {
+            objects.chosen_count
+        } else {
+            0
+        },
         window: policy.compact_delta_window,
         depth: policy.compact_delta_depth,
         memory: policy.window_memory_bytes,
     }
     .write(&objects)?;
-    let needed = referenced_chunks(walker, &objects.untouched, written.live.as_ref())?;
-    let chunks = repack(walker, view, &folding.ops, &needed, full)?;
+    let chunks = if folding.incremental {
+        repack_incremental(
+            walker,
+            view,
+            &folding.ops,
+            written.live.as_ref(),
+            written.dead.as_ref(),
+        )?
+    } else {
+        let needed = referenced_chunks(walker, &objects.untouched, written.live.as_ref())?;
+        repack(walker, view, &folding.ops, &needed, full)?
+    };
     Ok(Repacked {
         objects,
         written,
@@ -131,18 +239,20 @@ fn nothing_to_fold(view: &RepoView, folding: &Folding, repacked: &Repacked) -> b
         && repacked.chunks.dead.is_none()
 }
 
-/// Compaction reads nearly all of these, so fetching them together saves
-/// round trips.
-fn download_inputs(repo: &Repository, view: &RepoView) -> Result<()> {
+/// Fetches index layers and incoming op files together so incremental
+/// compaction avoids downloading untouched active packs.
+fn download_incremental_inputs(repo: &Repository, view: &RepoView) -> Result<()> {
     let m = &view.effective;
-    let files = m
-        .active_packs
-        .iter()
-        .chain(&m.active_chunk_packs)
-        .chain(&m.pack_index_layers)
-        .chain(&m.chunk_index_layers)
-        .chain(view.ops.live.iter().flat_map(|o| o.op.files()));
-    repo.download_small(files, Some(view.listing.as_ref()))
+    let listing = Some(view.listing.as_ref());
+    let layers = m.pack_index_layers.iter().chain(&m.chunk_index_layers);
+    repo.download_all(layers, listing)?;
+    let incoming = view.ops.live.iter().flat_map(|o| o.op.files());
+    repo.download_small(incoming, listing)
+}
+
+/// Full reachability reads every small active pack, so fetch them in parallel.
+fn download_active_packs(repo: &Repository, view: &RepoView) -> Result<()> {
+    repo.download_small(&view.effective.active_packs, Some(view.listing.as_ref()))
 }
 
 pub(super) fn fold(
@@ -151,7 +261,7 @@ pub(super) fn fold(
     lease: &LeaseKeeper<'_>,
     options: &Options,
 ) -> Result<Report> {
-    download_inputs(repo, view)?;
+    download_incremental_inputs(repo, view)?;
     let catalog = view.object_catalog();
     let chunk_catalog = view.chunk_catalog();
     let objects = RemoteObjects::new(repo, &catalog);
@@ -159,7 +269,7 @@ pub(super) fn fold(
         objects: &objects,
         chunks: &chunk_catalog,
     };
-    let folding = decide(&walker, view)?;
+    let folding = decide(repo, &walker, view, options)?;
     lease.ensure_held()?;
     let repacked = rewrite(&walker, view, &folding, options.full)?;
     if nothing_to_fold(view, &folding, &repacked) {
@@ -235,7 +345,7 @@ fn install_packs(next: &mut Manifest, repacked: &Repacked) {
         .objects
         .untouched
         .iter()
-        .map(|p| p.file.clone())
+        .cloned()
         .chain(repacked.written.live.iter().map(|p| p.file.clone()))
         .collect();
     next.active_chunk_packs = repacked

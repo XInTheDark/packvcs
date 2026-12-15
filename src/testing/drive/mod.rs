@@ -45,6 +45,7 @@ struct State {
     stats: Stats,
     faults: Vec<Fault>,
     hooks: Vec<Hook>,
+    after_hooks: Vec<Hook>,
     list_lag: u64,
 }
 
@@ -113,6 +114,14 @@ impl FakeDrive {
         });
     }
 
+    pub fn after(&self, call: Call, path_prefix: &str, action: impl FnOnce() + Send + 'static) {
+        self.lock().after_hooks.push(Hook {
+            call,
+            path_prefix: path_prefix.to_string(),
+            action: Box::new(action),
+        });
+    }
+
     fn run_hook(&self, call: Call, path: &str) {
         let hook = {
             let mut state = self.lock();
@@ -123,6 +132,20 @@ impl FakeDrive {
             at.map(|at| state.hooks.remove(at))
         };
         // Outside the lock: the action usually talks to the drive.
+        if let Some(hook) = hook {
+            (hook.action)();
+        }
+    }
+
+    pub(super) fn run_after(&self, call: Call, path: &str) {
+        let hook = {
+            let mut state = self.lock();
+            let at = state
+                .after_hooks
+                .iter()
+                .position(|h| h.call == call && path.starts_with(&h.path_prefix));
+            at.map(|at| state.after_hooks.remove(at))
+        };
         if let Some(hook) = hook {
             (hook.action)();
         }

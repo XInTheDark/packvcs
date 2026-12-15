@@ -65,6 +65,32 @@ impl Sources {
             listing,
         }
     }
+
+    /// Only the chosen active object packs and the index layers that may cover them.
+    pub fn active_objects(
+        layers: &[FileRef],
+        active: &[FileRef],
+        listing: Arc<Listing>,
+    ) -> Sources {
+        Sources {
+            layers: layers.to_vec(),
+            active: active.to_vec(),
+            live_ops: Vec::new(),
+            quarantine: Vec::new(),
+            listing,
+        }
+    }
+
+    /// Only the chosen active chunk packs and the index layers that may cover them.
+    pub fn active_chunks(layers: &[FileRef], active: &[FileRef], listing: Arc<Listing>) -> Sources {
+        Sources {
+            layers: layers.to_vec(),
+            active: active.to_vec(),
+            live_ops: Vec::new(),
+            quarantine: Vec::new(),
+            listing,
+        }
+    }
 }
 
 /// Each file once, in the order first seen. Live ops are given newest first: a
@@ -212,6 +238,22 @@ impl<R: IndexRecord> Catalog<R> {
         }
         for pack in &self.quarantine {
             if let Some(found) = pack.find(repo, key, &self.sources.listing, Origin::Quarantine)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Looks only in compacted active packs, using index layers first so
+    /// covered packs are never opened.
+    pub fn locate_active(&self, repo: &Repository, key: R::Key) -> Result<Option<Found<R>>> {
+        if let Some(found) = self.in_layers(repo, key)? {
+            return Ok(Some(found));
+        }
+        let listing = &self.sources.listing;
+        let covered = self.covered(repo)?;
+        for (pack, _) in self.active.iter().zip(covered).filter(|(_, c)| !**c) {
+            if let Some(found) = pack.find(repo, key, listing, Origin::Active)? {
                 return Ok(Some(found));
             }
         }

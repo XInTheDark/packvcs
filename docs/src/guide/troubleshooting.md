@@ -53,6 +53,9 @@ Some files aren't visible on the remote yet. This is normal while a mounted clie
 **`this remote reports no file hashes`**
 The backend can't report hashes, so each upload is downloaded again to check it. Pushes work, just more slowly.
 
+**`the previous background compaction failed: ...`**
+An earlier push started compaction in the background and it failed. Your push itself succeeded. Fix the underlying cause and run `packvcs compact` to clear the warning.
+
 **`skipping Drive dedupe: another local packvcs session is active`**
 Another packvcs process on this machine was busy. Run `packvcs dedupe` once it is done.
 

@@ -84,7 +84,7 @@ packs: 0 files, 0.0 MiB
 chunk packs: 0 files, 0.0 MiB
 quarantine: 0 files, 0.0 MiB
 files awaiting deletion: 0
-compactors: laptop-747a1331b11c
+compactors: *
 this installation: laptop-747a1331b11c (may compact)
 ```
 

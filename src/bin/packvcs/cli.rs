@@ -106,7 +106,7 @@ pub struct Init {
     /// Branch that HEAD points at
     #[arg(long, default_value = "main")]
     pub initial_branch: String,
-    /// Installations allowed to compact (default: this one; `*` for any)
+    /// Installations allowed to compact (default: `*`, any installation with direct access)
     #[arg(long, value_delimiter = ',')]
     pub designated_compactors: Vec<String>,
     /// Mounted-directory clients will push too: use 14-day grace periods

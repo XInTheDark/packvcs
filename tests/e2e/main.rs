@@ -1,6 +1,7 @@
 //! Layer 2 (SPEC §5.1): real `git` and the real `git-remote-packvcs` against the
 //! simulated Drive.
 
+mod background;
 mod basics;
 mod cli;
 mod git_options;

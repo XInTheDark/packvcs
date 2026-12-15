@@ -13,11 +13,11 @@ When performance and keeping data conflict, packvcs gives up the performance.
 
 ## What a successful push promises
 
-| | `rclone`, one compactor (default) | `rclone`, several compactors | Pushing from a mount |
+| | `rclone`, several compactors (default) | `rclone`, one compactor | Pushing from a mount |
 | :--- | :--- | :--- | :--- |
 | Data is on the remote before the op | Yes | Yes | No, it is queued locally |
 | A push that reports `ok` is final | Not until compacted | Not until compacted | Not until uploaded and compacted |
-| Compacted ref values never roll back | Yes | No, but nothing is lost | Yes |
+| Compacted ref values never roll back | No, but nothing is lost | Yes | Yes (with one compactor) |
 | A crash or wiped mount cache can corrupt refs | No | No | No |
 
 If a mount's cache is lost before it uploads, that push is lost too: its op stays pending and is eventually swept.

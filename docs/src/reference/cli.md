@@ -22,7 +22,7 @@ Creates a repository. Running it again on an existing one changes nothing, and r
 | :--- | :--- | :--- |
 | `--object-format sha1\|sha256` | `sha1` | Git's hash algorithm |
 | `--initial-branch <name>` | `main` | The branch `HEAD` points at |
-| `--designated-compactors <id,...>` | this installation | Who may compact. `*` allows anyone |
+| `--designated-compactors <id,...>` | `*` | Who may compact. `*` allows any installation with direct access |
 | `--mixed-clients` | off | Mounted directories will push too, so use 14-day grace periods. Assumed when the address is a directory |
 | `--grace <duration>` | `72h`, or `14d` for mixed clients | Sets all 4 grace periods |
 | `--cdc-min-blob <size>` | `2M` | Files smaller than this are never chunked |

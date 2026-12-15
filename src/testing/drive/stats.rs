@@ -21,6 +21,7 @@ pub struct Stats {
     pub bytes_uploaded: u64,
     pub bytes_downloaded: u64,
     downloaded_from: BTreeMap<String, u64>,
+    downloaded_by_path: BTreeMap<String, u64>,
 }
 
 impl Stats {
@@ -35,12 +36,18 @@ impl Stats {
     pub(super) fn received(&mut self, path: &str, bytes: u64) {
         let directory = path.split('/').next().unwrap_or(path).to_string();
         *self.downloaded_from.entry(directory).or_default() += bytes;
+        *self.downloaded_by_path.entry(path.to_string()).or_default() += bytes;
         self.bytes_downloaded += bytes;
     }
 
     /// Bytes downloaded from files of one repository directory.
     pub fn downloaded_from(&self, directory: &str) -> u64 {
         self.downloaded_from.get(directory).copied().unwrap_or(0)
+    }
+
+    /// Bytes downloaded from one exact remote path.
+    pub fn downloaded_of(&self, path: &str) -> u64 {
+        self.downloaded_by_path.get(path).copied().unwrap_or(0)
     }
 
     pub fn total_calls(&self) -> u64 {

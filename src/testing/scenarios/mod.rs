@@ -9,6 +9,7 @@ pub mod divergence;
 pub mod duplicates;
 pub mod folders;
 pub mod history;
+pub mod incremental;
 pub mod mounts;
 pub mod quarantine;
 pub mod rescue;
@@ -77,6 +78,13 @@ macro_rules! scenario_tests {
             transfer::d4_stuck_compaction_is_explained,
             transfer::d5_packs_keep_history_ahead_of_blobs,
             transfer::d6_scattered_reads_become_one_download,
+            incremental::d9_incremental_compaction_skips_untouched_packs,
+            incremental::d9_hostile_fast_forward_rewind_falls_back_to_full_prune,
+            incremental::d9_annotated_tag_replacement_quarantines_old_tag,
+            incremental::d9_hostile_unreferenced_broken_object_in_incoming_pack,
+            incremental::d9_incremental_rollup_preserves_delta_hints_across_packs,
+            incremental::d9_restore_rescues_text_and_chunks_without_reading_untouched_packs,
+            incremental::d9_incremental_straddling_index_layer_after_fork,
         );
 
         #[test]

@@ -14,7 +14,15 @@ Compaction is the only thing that deletes files, so most of its rules exist to m
 
 The live ops are applied to the manifest. An op whose objects no longer exist anywhere is quarantined, and the refs are evaluated again without it.
 
-packvcs then walks everything reachable from the refs and conflicts, across all packs, including quarantined ones. It repacks geometrically: packs are sorted by size, and the small ones are rolled together until each remaining pack is at least twice the size of everything below it. That keeps the number of packs logarithmic without rewriting big packs on every run. A pack is also rewritten when more than 30% of it is dead, and packs over 512 MiB are otherwise left alone. Chunk packs follow the same rule on their own schedule, with a 256 MiB limit.
+When a compaction is not `--full`, there is a single manifest tip, and every waiting push is strictly monotonic (no deletions, force pushes, compare-and-swap rewrites, conflict resolutions, or replaced annotated tags, verified by checking commit ancestry through the new ops without reading old packs), compaction runs **incrementally**:
+
+- Closure checking walks only the waiting pushes' new tips and stops as soon as it reaches an object already in an active pack. Because active packs are closed under all object and chunk links (see below), nothing behind that frontier needs to be read or re-checked.
+- Untouched packs are never downloaded or opened. Membership in untouched packs is checked against the `pidx` and `cidx` index layers.
+- Objects from chosen active packs stay live, objects reached from incoming pushes (or rescued from quarantine) stay live, and any unreferenced object inside an incoming pack is quarantined. Filename hints for delta compression are read from the trees of the chosen packs being rolled up.
+
+Whenever refs or conflicts may have moved backwards, manifests forked, an op fails closure, or `--full` is requested, packvcs falls back to a **full reachability walk** from every ref and conflict across all packs, including quarantined ones.
+
+In both paths, packvcs repacks geometrically: packs are sorted by size, and the small ones are rolled together until each remaining pack is at least twice the size of everything below it. That keeps the number of packs logarithmic without rewriting big packs on every run. On a full walk, a pack is also rewritten when more than 30% of it is dead, and packs over 512 MiB are otherwise left alone. Chunk packs follow the same rule on their own schedule, with a 256 MiB limit.
 
 A new object pack holds commits first, then tags, trees, and blobs, with newer data first within each. Walking history then reads one stretch of the pack, which keeps ranged reads small.
 

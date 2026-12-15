@@ -15,15 +15,15 @@ folded 4 pushes
 
 It needs an `rclone://` or `rclone-rc://` address. A folder in an `rclone mount` works too, once [git knows the remote behind it](storage.md#an-rclone-mount). `--full` rewrites every pack instead of only the ones that need it.
 
-A push from the compacting machine over `rclone` also compacts on its own once 16 pushes are waiting. You can change that number, or set it to 0 to turn it off:
+A push from a machine that may compact over `rclone` also starts compaction in the background once 16 pushes are waiting, so `git push` does not wait for it. If a background compaction fails, the error is reported on the next git operation until a compaction succeeds. Set `PACKVCS_AUTO_COMPACT=foreground` to wait for it instead. You can change the threshold, or set it to 0 to turn automatic compaction off:
 
 ```bash
 packvcs policy set origin --auto-compact-threshold 4
 ```
 
-Every push that is still waiting is read by every operation, so they slow things down as they pile up. Once twice that many are waiting, a push that can't compact, from another machine or through a directory, warns you and says what to run.
+Every push that is still waiting is read by every operation, so they slow things down as they pile up. Once twice that many are waiting, a push that can't compact, from a machine that isn't allowed to or through a directory, warns you and says what to run.
 
-If the compacting machine rarely pushes, schedule it. With cron, use the repository's address, since a remote name only works inside a clone:
+If pushes are only made through mounted directories, schedule compaction on a machine with `rclone`. With cron, use the repository's address, since a remote name only works inside a clone:
 
 ```text
 0 3 * * * packvcs compact rclone://gdrive:repos/project
@@ -33,15 +33,18 @@ Cron runs with a short `PATH`, so make sure it can find `packvcs`, `git`, and `r
 
 ## Who may compact
 
-By default only the installation that ran `init` may compact. Having a single compactor is what makes ref values final: once it has settled a branch, no later compaction moves it back.
+By default `designated_compactors` is `*`, so any installation with direct `rclone` access may compact. An advisory lease keeps 2 machines from compacting at the same time; if they do overlap anyway, nothing is lost because their results get merged, though a branch can briefly step back and show conflict refs.
 
-Each installation has an id:
+If you want strict single-compactor finality — where a branch never steps back once compacted — restrict compaction to one installation's id, either at `init` or afterwards:
 
 ```bash
 packvcs client-id
+packvcs policy set origin --designated-compactors <id>
 ```
 
 ### Handing the role to another machine
+
+When compaction is restricted to specific ids:
 
 1. Run `packvcs client-id` on the new machine.
 2. From any machine, name it:
@@ -66,13 +69,11 @@ This is refused while the old compactor still holds an unexpired lease, which la
 
 ### Several compactors
 
-You can list more than one id, or `*` to let any installation compact:
+You can list specific ids, or `*` (the default) to let any installation compact:
 
 ```bash
 packvcs policy set origin --designated-compactors <id>,<other id>
 ```
-
-Nothing is lost if 2 of them overlap, because their results get merged. You do give up final ref values for that time: a branch can step back and show conflict refs.
 
 ## gc
 

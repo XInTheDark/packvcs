@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Existing repositories need no changes: the on-disk format is the same.
+
+### Changed
+
+- Routine compaction on fast-forward and branch-creation pushes runs incrementally without walking untouched history or downloading untouched packs. Deletions, force pushes, conflict resolutions, manifest forks, and `--full` still run a full reachability walk.
+- Automatic compaction after `git push` runs in a detached background process so `git push` returns immediately. Set `PACKVCS_AUTO_COMPACT=foreground` to wait for it instead.
+- `packvcs init` defaults `designated_compactors` to `["*"]` so any machine with direct `rclone` access can compact without pushes piling up. Pass `--designated-compactors <id>` if you want single-compactor finality.
+
 ## 0.2.0 - 2026-12-11
 
 Existing repositories need no changes: the on-disk format is the same.

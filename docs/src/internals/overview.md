@@ -27,7 +27,7 @@ git push
 anyone reading
   └─ newest manifest + ops it doesn't include yet ──► refs and conflicts
 
-packvcs compact  (designated machine only)
+packvcs compact  (direct rclone access only)
   ├─ 1. repack, build new index layers
   ├─ 2. upload and confirm a new manifest ──► manifests/m_<seq>_<id>.json
   └─ 3. only then delete files whose grace period has ended

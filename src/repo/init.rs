@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::ids::{ContentId, ObjectFormat};
 use crate::meta::config::FORMAT_VERSION;
 use crate::meta::layout::{CONFIG, MANIFESTS, manifest_path};
-use crate::meta::policy::{DIRECT_GRACE_SECONDS, MOUNT_GRACE_SECONDS, Policy};
+use crate::meta::policy::{ANY_COMPACTOR, DIRECT_GRACE_SECONDS, MOUNT_GRACE_SECONDS, Policy};
 use crate::meta::refname::is_valid_ref;
 use crate::meta::{CdcConfig, Manifest, RepoConfig};
 
@@ -18,7 +18,8 @@ pub struct InitOptions {
     pub object_format: ObjectFormat,
     /// Branch name or full ref that `HEAD` will point at.
     pub initial_branch: String,
-    /// Installations allowed to compact; empty means this one.
+    /// Installations allowed to compact; empty means `*` (any installation
+    /// with direct access).
     pub compactors: Vec<String>,
     /// Whether mounted-directory clients will write too, which needs long grace
     /// periods. Assumed for repositories created through a mount.
@@ -64,7 +65,7 @@ fn head_ref(branch: &str) -> Result<String> {
     Ok(full)
 }
 
-fn policy(env: &Env, backend: &dyn Backend, options: &InitOptions) -> Result<Policy> {
+fn policy(backend: &dyn Backend, options: &InitOptions) -> Result<Policy> {
     let mixed =
         options.mixed_clients || backend.durability_class() == DurabilityClass::MountBestEffort;
     let grace = options.grace_seconds.unwrap_or(if mixed {
@@ -73,7 +74,7 @@ fn policy(env: &Env, backend: &dyn Backend, options: &InitOptions) -> Result<Pol
         DIRECT_GRACE_SECONDS
     });
     let compactors = match options.compactors.is_empty() {
-        true => vec![env.client_id.to_string()],
+        true => vec![ANY_COMPACTOR.to_string()],
         false => options.compactors.clone(),
     };
     let policy = Policy::new(compactors, grace);
@@ -127,7 +128,7 @@ fn establish_config(
 pub fn init(env: &Env, backend: Box<dyn Backend>, options: &InitOptions) -> Result<Initialized> {
     options.cdc.validate()?;
     let head = head_ref(&options.initial_branch)?;
-    let policy = policy(env, backend.as_ref(), options)?;
+    let policy = policy(backend.as_ref(), options)?;
     // Before `config.toml`, which is what lets others write here.
     backend.create_directories()?;
     let (config, new_config) = establish_config(env, backend.as_ref(), options)?;

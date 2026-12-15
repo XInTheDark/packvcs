@@ -8,6 +8,7 @@
 | `PACKVCS_CACHE_MAX_BYTES` | Cache size limit, in bytes | 4 GiB (`4294967296`) |
 | `PACKVCS_GIT` | The `git` to run | `git` from `PATH` |
 | `PACKVCS_RCLONE` | The `rclone` to run | `rclone` from `PATH` |
+| `PACKVCS_AUTO_COMPACT` | Set to `foreground` to wait for automatic compaction during `git push` instead of running it in the background | `background` |
 | `PACKVCS_VFS_RC_URL` | The remote control of the `rclone mount` holding a directory repository, as `http://[user:pass@]host:port` or `unix:///path` | Unset |
 | `RCLONE_RC_USER`, `RCLONE_RC_PASS` | Credentials for `rclone-rc://` addresses and for `PACKVCS_VFS_RC_URL` | Unset |
 

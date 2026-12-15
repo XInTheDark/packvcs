@@ -9,7 +9,7 @@ fn main() -> ExitCode {
     let outcome = Env::system().and_then(|env| {
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
-        packvcs::helper::serve(env, &arguments, &mut stdin.lock(), &mut stdout.lock())
+        packvcs::helper::serve_cli(env, &arguments, &mut stdin.lock(), &mut stdout.lock())
     });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

@@ -2,6 +2,9 @@
 
 use std::fmt::Write as _;
 
+use uuid::Uuid;
+
+use super::background;
 use super::listing;
 use super::options::{Options, Reply};
 use crate::backend::Connector;
@@ -17,12 +20,15 @@ pub(super) struct Session {
     env: Env,
     connector: Box<dyn Connector>,
     remote: String,
+    address: String,
     local: Option<Git>,
     options: Options,
     repo: Option<Repository>,
+    repo_uuid: Option<Uuid>,
     /// What `list` showed, so that `fetch` reads the same state.
     view: Option<RepoView>,
     compaction_due: bool,
+    background_compact: bool,
 }
 
 fn parse_refspec(text: &str) -> Result<RefSpec> {
@@ -58,17 +64,22 @@ impl Session {
         env: Env,
         connector: Box<dyn Connector>,
         remote: String,
+        address: String,
         local: Option<Git>,
+        background_compact: bool,
     ) -> Self {
         Session {
             env,
             connector,
             remote,
+            address,
             local,
             options: Options::default(),
             repo: None,
+            repo_uuid: None,
             view: None,
             compaction_due: false,
+            background_compact,
         }
     }
 
@@ -88,7 +99,11 @@ impl Session {
     fn repository(&mut self) -> Result<&Repository> {
         if self.repo.is_none() {
             let backend = self.connector.connect(&self.env)?;
-            self.repo = Some(Repository::open(self.env.clone(), backend)?);
+            let repo = Repository::open(self.env.clone(), backend)?;
+            let uuid = repo.config.repo_uuid;
+            self.repo_uuid = Some(uuid);
+            background::report_prior_failure(&self.env, uuid);
+            self.repo = Some(repo);
         }
         self.repo
             .as_ref()
@@ -185,6 +200,23 @@ impl Session {
         if !self.compaction_due {
             return;
         }
+        if self.background_compact
+            && let Some(uuid) = self.repo_uuid
+        {
+            match background::spawn(&self.env, &self.address, uuid) {
+                Ok(()) => {
+                    self.env
+                        .reporter
+                        .status("compacting the repository in the background", true);
+                    return;
+                }
+                Err(error) => {
+                    self.env.warn(format!(
+                        "could not start background compaction, running in foreground: {error}"
+                    ));
+                }
+            }
+        }
         self.env.reporter.status(
             "compacting the repository; your push has already succeeded",
             true,
@@ -195,10 +227,17 @@ impl Session {
             Task::Compact,
             &compact::Options::default(),
         );
-        if let Err(error) = outcome {
-            self.env.warn(format!(
-                "the push succeeded, but automatic compaction did not: {error}"
-            ));
+        match outcome {
+            Ok(_) => {
+                if let Some(uuid) = self.repo_uuid {
+                    background::clear_failure_log(&self.env.dirs.state, uuid);
+                }
+            }
+            Err(error) => {
+                self.env.warn(format!(
+                    "the push succeeded, but automatic compaction did not: {error}"
+                ));
+            }
         }
     }
 }

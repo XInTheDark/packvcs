@@ -98,8 +98,23 @@ fn maintenance_commands_work_and_report() {
     let held = packvcs::backend::lock::shared(&alice.env.dirs.state).expect("lock");
     fail(&alice, &["dedupe", "origin"], 6);
     drop(held);
-    let outsider = world.direct("outsider");
-    fail(&outsider, &["compact", "origin"], 6);
+    // By default any machine with direct access may compact.
+    let second = world.direct("second");
+    succeed(&second, &["compact", "origin"]);
+    // Restricting designated_compactors blocks other installations.
+    let alice_id = succeed(&alice, &["client-id"]);
+    succeed(
+        &alice,
+        &[
+            "policy",
+            "set",
+            "origin",
+            "--designated-compactors",
+            alice_id.trim(),
+        ],
+    );
+    succeed(&alice, &["compact", "origin"]);
+    fail(&second, &["compact", "origin"], 6);
     assert!(succeed(&alice, &["verify", "origin"]).contains("no problems found"));
     assert!(succeed(&alice, &["doctor", "origin"]).contains("repository is readable"));
 }

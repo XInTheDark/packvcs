@@ -179,6 +179,7 @@ impl Backend for FakeDriveBackend {
         if raced {
             self.drive.split_off(path);
         }
+        self.drive.run_after(Call::Put, path);
         Ok(PutReceipt::RemoteHash)
     }
 
@@ -195,6 +196,7 @@ impl Backend for FakeDriveBackend {
         if let Some(id) = newest {
             self.drive.remove_object(&id);
         }
+        self.drive.run_after(Call::Delete, path);
         Ok(())
     }
 

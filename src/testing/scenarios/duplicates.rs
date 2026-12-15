@@ -128,11 +128,27 @@ pub fn t4e_compaction_after_push(world: World) {
     drop(repo);
     direct.compact().expect("fold the policy change");
     direct.work.commit_file("f", b"1\n", "c1");
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    #[cfg(unix)]
+    let wait_background = world.git.is_some();
+    #[cfg(not(unix))]
+    let wait_background = false;
+    if wait_background {
+        world
+            .drive
+            .after(crate::testing::drive::Call::Delete, "leases/", move || {
+                let _ = done_tx.send(());
+            });
+    }
     let report = direct.publish(&[PUSH_MAIN]);
     if report.op.is_some() {
         // The library leaves compaction to its caller, as the helper does it.
         assert!(report.compaction_due);
         direct.compact().expect("compact");
+    } else if wait_background {
+        done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("background compaction finished");
     }
     let view = direct
         .open()
