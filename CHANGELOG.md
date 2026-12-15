@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-15
 
 Existing repositories need no changes: the on-disk format is the same.
 
